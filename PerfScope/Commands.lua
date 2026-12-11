@@ -44,10 +44,11 @@ local function printSnapshot()
     local probe = ns.probe and ns.probe.GetState() or nil
     local lossText = probe and string.format("%.1f%% (%s)", probe.lossPct, probe.health) or "0.0%"
     ns.Print(string.format(
-        "FPS: %.1f (1%%L %.1f, pk %.1f ms) | Ping H/W: %d/%d ms (±%.1f) | BW: %.1f in / %.1f out KB/s [%s] | Loss: %s | CPU: %s/%s ms | Freezes: %d",
+        "FPS: %.1f (1%%L %.1f, pk %.1fms, ±%.1fms) | Ping H/W: %d/%d ms (±%.1f) | BW: %.1f/%.1f KB/s [%s] | Loss: %s | CPU: %s/%s ms | Lua: %.1fMB (+%.0f KB/s, %d GC) | Frz: %d",
         cur.fps,
         cur.fps1Low,
         cur.maxFrameMs > 0 and cur.maxFrameMs or cur.frameMs,
+        cur.frameJitterMs or 0,
         cur.homePing,
         cur.worldPing,
         cur.worldJitter,
@@ -57,6 +58,9 @@ local function printSnapshot()
         lossText,
         cur.overallCpuMs and string.format("%.2f", cur.overallCpuMs) or "n/a",
         cur.appCpuMs and string.format("%.1f", cur.appCpuMs) or "n/a",
+        (cur.luaMemKB or 0) / 1024,
+        cur.gcRateKBs or 0,
+        cur.gcSweepCount or 0,
         cur.freezeCount
     ))
 end
@@ -64,11 +68,16 @@ end
 local function printTopAddons()
     ns.stats.RefreshAddonBreakdown(true)
     local cur = ns.stats.current
-    ns.Print("Top Addons by CPU (recent avg / peak):")
+    ns.Print("Top Addons by CPU (recent / session / peak / >10ms):")
     if cur.topCpuAddons and #cur.topCpuAddons > 0 then
         for i = 1, math.min(5, #cur.topCpuAddons) do
             local item = cur.topCpuAddons[i]
-            ns.Print(string.format("  %d. %s: %.3f ms (pk %s ms)", i, item.name, item.ms, item.peakMs and string.format("%.1f", item.peakMs) or "?"))
+            ns.Print(string.format(
+                "  %d. %s: %.3f ms (sess %.3f, pk %s, >10ms: %d)",
+                i, item.name, item.ms or 0, item.sessionMs or 0,
+                item.peakMs and string.format("%.1f", item.peakMs) or "?",
+                item.over10 or 0
+            ))
         end
     else
         ns.Print("  (C_AddOnProfiler unavailable or no CPU data yet)")

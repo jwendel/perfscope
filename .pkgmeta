@@ -5,6 +5,7 @@ move-folders:
 
 ignore:
   - assets
+  - AGENTS.md
   - README.md
   - scripts
   - .gitignore

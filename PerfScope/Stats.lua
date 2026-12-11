@@ -77,6 +77,7 @@ Stats.current = {
     avgFrameMs = 0,
     p99FrameMs = 0,
     maxFrameMs = 0,
+    frameJitterMs = 0,
     homePing = 0,
     worldPing = 0,
     worldJitter = 0,
@@ -92,6 +93,9 @@ Stats.current = {
     homeIpType = "?",
     worldIpType = "?",
     luaMemKB = 0,
+    gcRateKBs = 0,
+    gcSweepCount = 0,
+    lastGcDropMB = 0,
     addonMemKB = 0,
     selfMemKB = 0,
     profilerEnabled = false,
@@ -107,6 +111,7 @@ Stats.current = {
     profilerSelf = {},
     topMemAddons = {},
     topCpuAddons = {},
+    cpuAddonsAll = {},
     freezeCount = 0,
     stutterCount = 0,
     lastFreezeMs = 0,
@@ -128,6 +133,8 @@ local lastMemScanAt = 0
 local windowMaxFrameMs = 0
 local lastWorldPing = nil
 local lastHomePing = nil
+local lastLuaMemKB = nil
+local lastLuaMemAt = nil
 local lastSpikeAt = 0
 local ignoreFreezeUntil = 0
 
@@ -141,14 +148,21 @@ local function computeFramePercentiles(cur)
         cur.avgFrameMs = cur.frameMs
         cur.p99FrameMs = cur.maxFrameMs
         cur.fps1Low = cur.fps
+        cur.frameJitterMs = 0
         return
     end
 
     local sum = 0
+    local deltaSum = 0
+    local prev = nil
     for i = 1, n do
         local v = frameDeltaRing:Get(i) or 0
         frameSortScratch[i] = v
         sum = sum + v
+        if prev ~= nil then
+            deltaSum = deltaSum + math.abs(v - prev)
+        end
+        prev = v
     end
     for i = n + 1, #frameSortScratch do
         frameSortScratch[i] = nil
@@ -160,6 +174,7 @@ local function computeFramePercentiles(cur)
     cur.avgFrameMs = sum / n
     cur.p99FrameMs = p99Ms
     cur.fps1Low = p99Ms > 0 and (1000 / p99Ms) or cur.fps
+    cur.frameJitterMs = n > 1 and (deltaSum / (n - 1)) or 0
 end
 
 function Stats.CaptureEnvironment()
@@ -290,23 +305,68 @@ function Stats.RefreshAddonCpu()
 
     local count = getNumAddOns and getNumAddOns() or 0
     local cpuList = {}
-    local recentKey = Enum.AddOnProfilerMetric.RecentAverageTime
-    local peakKey = Enum.AddOnProfilerMetric.PeakTime
+    local mEnum = Enum.AddOnProfilerMetric
+    local recentKey = mEnum.RecentAverageTime
+    local sessionKey = mEnum.SessionAverageTime
+    local encounterKey = mEnum.EncounterAverageTime
+    local peakKey = mEnum.PeakTime
+    local over10Key = mEnum.CountTimeOver10Ms
+    local over50Key = mEnum.CountTimeOver50Ms
+    local over100Key = mEnum.CountTimeOver100Ms
 
     for i = 1, count do
         if not isAddOnLoaded or isAddOnLoaded(i) then
             local name = getAddOnInfo and getAddOnInfo(i) or ("AddOn#" .. i)
             if name then
                 local okC, recentMs = safeCall(C_AddOnProfiler.GetAddOnMetric, name, recentKey)
-                if okC and type(recentMs) == "number" and recentMs > 0 then
-                    local okP, peakMs = false, nil
-                    if peakKey then
-                        okP, peakMs = safeCall(C_AddOnProfiler.GetAddOnMetric, name, peakKey)
-                    end
+                recentMs = (okC and type(recentMs) == "number") and recentMs or 0
+
+                local sessionMs = 0
+                if sessionKey then
+                    local okS, v = safeCall(C_AddOnProfiler.GetAddOnMetric, name, sessionKey)
+                    if okS and type(v) == "number" then sessionMs = v end
+                end
+
+                local encounterMs = 0
+                if encounterKey then
+                    local okE, v = safeCall(C_AddOnProfiler.GetAddOnMetric, name, encounterKey)
+                    if okE and type(v) == "number" then encounterMs = v end
+                end
+
+                local peakMs = 0
+                if peakKey then
+                    local okP, v = safeCall(C_AddOnProfiler.GetAddOnMetric, name, peakKey)
+                    if okP and type(v) == "number" then peakMs = v end
+                end
+
+                local over10 = 0
+                if over10Key then
+                    local ok10, v = safeCall(C_AddOnProfiler.GetAddOnMetric, name, over10Key)
+                    if ok10 and type(v) == "number" then over10 = v end
+                end
+
+                local over50 = 0
+                if over50Key then
+                    local ok50, v = safeCall(C_AddOnProfiler.GetAddOnMetric, name, over50Key)
+                    if ok50 and type(v) == "number" then over50 = v end
+                end
+
+                local over100 = 0
+                if over100Key then
+                    local ok100, v = safeCall(C_AddOnProfiler.GetAddOnMetric, name, over100Key)
+                    if ok100 and type(v) == "number" then over100 = v end
+                end
+
+                if recentMs > 0 or sessionMs > 0 or peakMs > 0 or over10 > 0 then
                     table.insert(cpuList, {
                         name = name,
                         ms = recentMs,
-                        peakMs = okP and peakMs or nil,
+                        sessionMs = sessionMs,
+                        encounterMs = encounterMs,
+                        peakMs = peakMs,
+                        over10 = over10,
+                        over50 = over50,
+                        over100 = over100,
                     })
                 end
             end
@@ -318,6 +378,7 @@ function Stats.RefreshAddonCpu()
     for i = 1, math.min(10, #cpuList) do
         topCpu[i] = cpuList[i]
     end
+    Stats.current.cpuAddonsAll = cpuList
     Stats.current.topCpuAddons = topCpu
 
     if dbg then
@@ -598,9 +659,31 @@ local function takeSample()
     local okStream, streamStatus = safeCall(GetFileStreamingStatus)
     cur.streamingStatus = okStream and streamStatus or nil
 
-    -- Memory (instant Lua heap every tick; fast live profiler every tick;
-    -- full profiler + CPU top-10 every CPU_SCAN_INTERVAL; memory scan strictly on-demand)
+    -- Memory (instant Lua heap every tick + GC churn rate / sweep detection;
+    -- fast live profiler every tick; full profiler + CPU top-10 every CPU_SCAN_INTERVAL;
+    -- expensive UpdateAddOnMemoryUsage strictly on-demand)
     cur.luaMemKB = collectgarbage("count") or 0
+    if not inGrace then
+        if lastLuaMemKB ~= nil and lastLuaMemAt ~= nil then
+            local deltaKB = cur.luaMemKB - lastLuaMemKB
+            local dt = now - lastLuaMemAt
+            if dt >= 0.2 then
+                if deltaKB >= 0 then
+                    local rate = deltaKB / dt
+                    if cur.gcRateKBs <= 0 then
+                        cur.gcRateKBs = rate
+                    else
+                        cur.gcRateKBs = cur.gcRateKBs * 0.7 + rate * 0.3
+                    end
+                elseif deltaKB <= -2048 then
+                    cur.gcSweepCount = cur.gcSweepCount + 1
+                    cur.lastGcDropMB = math.abs(deltaKB) / 1024
+                end
+            end
+        end
+        lastLuaMemKB = cur.luaMemKB
+        lastLuaMemAt = now
+    end
     local doFullCpu = cpuScanElapsed >= CPU_SCAN_INTERVAL
     sampleProfiler(cur, doFullCpu)
     if doFullCpu then
@@ -658,9 +741,15 @@ function Stats.ResetCounters()
     cur.bwStallTicks = 0
     cur.worldJitter = 0
     cur.homeJitter = 0
+    cur.frameJitterMs = 0
+    cur.gcRateKBs = 0
+    cur.gcSweepCount = 0
+    cur.lastGcDropMB = 0
     cur.worldBaseline = nil
     lastWorldPing = nil
     lastHomePing = nil
+    lastLuaMemKB = nil
+    lastLuaMemAt = nil
     frameDeltaRing:Clear()
     for _, ring in pairs(Stats.history) do
         ring:Clear()

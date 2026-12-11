@@ -17,6 +17,8 @@ local overviewCharts = {}
 local envLines = {}
 local cpuBars = {}
 local memBars = {}
+local cpuSortButtons = {}
+local cpuSortMode = "recent" -- recent | session | peak | spikes
 local sessionButtons = {}
 local selectedSessionIdx = nil
 local sessionDetailTitle, sessionSummaryText, sessionEventsText = nil, nil, nil
@@ -80,7 +82,7 @@ local function createDetailsBar(parent, width, barColor)
     local left = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     left:SetPoint("LEFT", row, "LEFT", 6, 0)
     left:SetJustifyH("LEFT")
-    left:SetWidth(width - 96)
+    left:SetWidth(width - 112)
     left:SetWordWrap(false)
     Kit.SetFontSize(left, 10, "")
     row.left = left
@@ -102,7 +104,7 @@ local function fmtOvPing(_, nowVal, hi, _, cur)
     return string.format("H:%d  W:%d  max %.0f ms", cur.homePing, nowVal, hi)
 end
 local function fmtOvFrame(_, _, hi, _, cur)
-    return string.format("avg %.1f  p99 %.1f  pk %.1f ms", cur.avgFrameMs, cur.p99FrameMs, hi)
+    return string.format("avg %.1f  p99 %.1f  ±%.1f ms", cur.avgFrameMs, cur.p99FrameMs, cur.frameJitterMs or 0)
 end
 local function fmtOvCpu(_, nowVal, fgHi, _, cur)
     return string.format("|cff42e080add|r %.2f (pk %.2f)  |cff6bb8ffapp|r %.1f ms", nowVal, fgHi, cur.appCpuMs or 0)
@@ -144,35 +146,103 @@ local function refreshOverview()
     leftSpecBuf[3] = string.format("|cff8fa2b8Graphics:|r %s  |  %s  |  Scale %s", tostring(env.gxApi or "?"), tostring(env.physicalRes or "?"), scaleStr)
     leftSpecBuf[4] = string.format("|cff8fa2b8GPU:|r %s", tostring(env.gxAdapter or "System Default"))
     leftSpecBuf[5] = string.format("|cff8fa2b8Caps:|r maxFPS=%s  bg=%s  VSync=%s", tostring(env.maxFPS or "0"), tostring(env.maxFPSBk or "0"), vsyncStr)
+    leftSpecBuf[6] = string.format("|cff8fa2b8Frame Pacing:|r avg %.1f  p99 %.1f  ±%.1f ms", cur.avgFrameMs, cur.p99FrameMs, cur.frameJitterMs or 0)
 
     rightSpecBuf[1] = string.format("|cff8fa2b8Zone:|r %s", zoneStr)
     rightSpecBuf[2] = string.format("|cff8fa2b8Context:|r %s  |  %s  |  AddOns %s/%s", combatStr, groupStr, tostring(env.loadedAddOns or "?"), tostring(env.totalAddOns or "?"))
     rightSpecBuf[3] = string.format("|cff8fa2b8Network:|r %s/%s  |  Nagle=%s  |  SQW=%s", cur.homeIpType, cur.worldIpType, env.disableServerNagle == "1" and "Off" or (env.disableServerNagle == "0" and "On" or "?"), tostring(env.spellQueueWindow or "?"))
     rightSpecBuf[4] = string.format("|cff8fa2b8Bandwidth:|r %.2f in / %.2f out KB/s", cur.bwIn, cur.bwOut)
     rightSpecBuf[5] = string.format("|cff8fa2b8Net Health:|r %.1f%% [%s]  |  Frz %d  Stut %d  Spk %d", probe and probe.lossPct or 0, probe and probe.health or "Good", cur.freezeCount, cur.stutterCount, cur.pingSpikeCount)
+    rightSpecBuf[6] = string.format("|cff8fa2b8UI Lua Mem:|r %s  (+%.0f KB/s  |  %d GC)", Kit.FormatMemory(cur.luaMemKB), cur.gcRateKBs or 0, cur.gcSweepCount or 0)
 
     envLines.left:SetText(table.concat(leftSpecBuf, "\n"))
     envLines.right:SetText(table.concat(rightSpecBuf, "\n"))
+end
+
+local cpuSortScratch = {}
+
+local function cpuSortVal(item, mode)
+    if mode == "session" then
+        return item.sessionMs or 0
+    elseif mode == "peak" then
+        return item.peakMs or 0
+    elseif mode == "spikes" then
+        return (item.over10 or 0) + (item.over50 or 0) * 0.001
+    end
+    return item.ms or 0
 end
 
 local function refreshAddons()
     local Kit = ns.uiKit
     local cur = ns.stats.current
 
-    local topCpu = cur.topCpuAddons or {}
-    local maxCpu = (topCpu[1] and topCpu[1].ms) or 1
-    if maxCpu <= 0 then maxCpu = 1 end
+    for key, btn in pairs(cpuSortButtons) do
+        btn:SetActive(key == cpuSortMode)
+    end
+
+    local sourceList = (cur.cpuAddonsAll and #cur.cpuAddonsAll > 0) and cur.cpuAddonsAll or (cur.topCpuAddons or {})
+    local n = #sourceList
+    for i = 1, n do
+        cpuSortScratch[i] = sourceList[i]
+    end
+    for i = n + 1, #cpuSortScratch do
+        cpuSortScratch[i] = nil
+    end
+
+    local mode = cpuSortMode
+    table.sort(cpuSortScratch, function(a, b)
+        local va = cpuSortVal(a, mode)
+        local vb = cpuSortVal(b, mode)
+        if va ~= vb then
+            return va > vb
+        end
+        return (a.ms or 0) > (b.ms or 0)
+    end)
+
+    local maxVal = (cpuSortScratch[1] and cpuSortVal(cpuSortScratch[1], mode)) or 1
+    if maxVal <= 0 then maxVal = 1 end
 
     for i = 1, 10 do
         local row = cpuBars[i]
-        local item = topCpu[i]
+        local item = cpuSortScratch[i]
         if item then
-            local ratio = math.min(1, math.max(0.03, item.ms / maxCpu))
+            local val = cpuSortVal(item, mode)
+            local ratio = val > 0 and math.min(1, math.max(0.03, val / maxVal)) or 0.03
             row.fill:SetWidth(math.max(2, math.floor(ratio * row.maxW)))
+            row.item = item
+
+            local col = Kit.COLORS.good
+            if mode == "spikes" then
+                if (item.over50 or 0) > 0 then
+                    col = Kit.COLORS.bad
+                elseif (item.over10 or 0) > 0 then
+                    col = Kit.COLORS.warn
+                end
+            elseif mode == "peak" then
+                col = (item.peakMs or 0) >= 50 and Kit.COLORS.bad or ((item.peakMs or 0) >= 15 and Kit.COLORS.warn or Kit.COLORS.good)
+            end
+            row.fill:SetColorTexture(col[1], col[2], col[3], 0.42)
+            row.edge:SetColorTexture(col[1], col[2], col[3], 0.95)
+
             row.left:SetText(string.format("%d. %s", i, item.name))
-            row.right:SetText(string.format("%.2f ms (pk %s)", item.ms, item.peakMs and string.format("%.1f", item.peakMs) or "-"))
+            if mode == "session" then
+                row.right:SetText(string.format("%.3f ms (enc %.2f)", item.sessionMs or 0, item.encounterMs or 0))
+            elseif mode == "peak" then
+                row.right:SetText(string.format("%.1f ms (avg %.3f)", item.peakMs or 0, item.sessionMs or item.ms or 0))
+            elseif mode == "spikes" then
+                local o10 = item.over10 or 0
+                local o50 = item.over50 or 0
+                if o50 > 0 then
+                    row.right:SetText(string.format("%dx >10ms (%d >50)", o10, o50))
+                else
+                    row.right:SetText(string.format("%dx >10ms", o10))
+                end
+            else
+                row.right:SetText(string.format("%.2f ms (pk %s)", item.ms or 0, item.peakMs and string.format("%.1f", item.peakMs) or "-"))
+            end
             row:Show()
         else
+            row.item = nil
             row:Hide()
         end
     end
@@ -229,11 +299,11 @@ local function refreshSessionDetail()
 
     local lines = {
         string.format("|cff8fa2b8FPS (min / avg / max):|r  %s / %.1f / %s   |cff8fa2b81%%L min:|r %s", tostring(s.fpsMin or "-"), avgFps, tostring(s.fpsMax or "-"), tostring(s.fps1LowMin or "-")),
-        string.format("|cff8fa2b8Frame Peak / Freezes / Stutters:|r  %s ms  /  %d  /  %d", tostring(s.frameMsMax or 0), s.freezeCount or 0, s.stutterCount or 0),
+        string.format("|cff8fa2b8Frame Peak / Jitter / Frz / Stut:|r  %s ms  /  ±%s ms  /  %d  /  %d", tostring(s.frameMsMax or 0), tostring(s.frameJitterMaxMs or 0), s.freezeCount or 0, s.stutterCount or 0),
         string.format("|cff8fa2b8World Ping (min / avg / max):|r  %s / %.0f / %s ms  (Home avg %.0f)", tostring(s.worldPingMin or "-"), avgWorld, tostring(s.worldPingMax or "-"), avgHome),
         string.format("|cff8fa2b8Max Jitter / Ping Spikes / Max Loss:|r  %s ms  /  %d  /  %s%%", tostring(s.jitterMax or 0), s.pingSpikeCount or 0, tostring(s.lossMaxPct or 0)),
         string.format("|cff8fa2b8Max BW In / Out:|r  %s / %s KB/s   |cff8fa2b8Stalls:|r %d", tostring(s.bwInMax or 0), tostring(s.bwOutMax or 0), s.bwStallTicks or 0),
-        string.format("|cff8fa2b8Peak CPU Add / App:|r  %s / %s ms   |cff8fa2b8Peak Lua Mem:|r %s", tostring(s.addonCpuMaxMs or 0), tostring(s.appCpuMaxMs or 0), Kit.FormatMemory(s.memMaxKB or 0)),
+        string.format("|cff8fa2b8Peak CPU Add / App:|r  %s / %s ms   |cff8fa2b8Peak Lua:|r %s (+%s KB/s, %d GC)", tostring(s.addonCpuMaxMs or 0), tostring(s.appCpuMaxMs or 0), Kit.FormatMemory(s.memMaxKB or 0), tostring(s.gcRateMaxKBs or 0), s.gcSweepCount or 0),
         string.format("|cff8fa2b8Samples / Events:|r  %d samples, %d anomaly events", sess.samples and #sess.samples or 0, sess.events and #sess.events or 0),
     }
     sessionSummaryText:SetText(table.concat(lines, "\n"))
@@ -390,6 +460,9 @@ local function buildDashboard()
     frame:SetFrameStrata("DIALOG")
     frame:SetClampedToScreen(true)
     frame:SetMovable(true)
+    if frame.SetDontSavePosition then
+        frame:SetDontSavePosition(true)
+    end
     frame:EnableMouse(true)
     frame:RegisterForDrag("LeftButton")
     frame:SetScript("OnDragStart", frame.StartMoving)
@@ -480,18 +553,18 @@ local function buildDashboard()
 
         local halfW = math.floor((innerW - 28) / 2)
         local leftFs = specBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        leftFs:SetPoint("TOPLEFT", specBox, "TOPLEFT", 10, -26)
+        leftFs:SetPoint("TOPLEFT", specBox, "TOPLEFT", 10, -24)
         leftFs:SetWidth(halfW)
         leftFs:SetJustifyH("LEFT")
-        leftFs:SetSpacing(6)
-        Kit.SetFontSize(leftFs, 10, "")
+        leftFs:SetSpacing(4.5)
+        Kit.SetFontSize(leftFs, 9.5, "")
 
         local rightFs = specBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         rightFs:SetPoint("TOPLEFT", leftFs, "TOPRIGHT", 12, 0)
         rightFs:SetWidth(halfW)
         rightFs:SetJustifyH("LEFT")
-        rightFs:SetSpacing(6)
-        Kit.SetFontSize(rightFs, 10, "")
+        rightFs:SetSpacing(4.5)
+        Kit.SetFontSize(rightFs, 9.5, "")
 
         envLines.left = leftFs
         envLines.right = rightFs
@@ -504,15 +577,58 @@ local function buildDashboard()
         local p = tabPanels.addons
         local colW = math.floor((innerW - 10) / 2)
 
-        local cpuCard = createSectionCard(p, colW, 334, "Top 10 Addons by CPU (C_AddOnProfiler)")
+        local cpuCard = createSectionCard(p, colW, 334, "Top 10 Addons by CPU (Hover for Spikes)")
         cpuCard:SetPoint("TOPLEFT", p, "TOPLEFT", 0, 0)
+
+        local sortSpecs = {
+            { key = "recent",  label = "Recent",  tip = "Sort by Recent Average CPU (ms)" },
+            { key = "session", label = "Session", tip = "Sort by Session Average CPU (ms)" },
+            { key = "peak",    label = "Peak",    tip = "Sort by All-Time Peak Frame CPU (ms)" },
+            { key = "spikes",  label = ">10ms",   tip = "Sort by Count of Frames Over 10ms" },
+        }
+        local sortGap = 3
+        local sortW = math.floor((colW - 14 - (sortGap * (#sortSpecs - 1))) / #sortSpecs)
+        for idx, s in ipairs(sortSpecs) do
+            local modeKey = s.key
+            local btn = Kit.CreateButton(cpuCard, sortW, 16, s.label, function()
+                cpuSortMode = modeKey
+                refreshAddons()
+            end, s.tip)
+            btn:SetPoint("TOPLEFT", cpuCard, "TOPLEFT", 7 + (idx - 1) * (sortW + sortGap), -22)
+            Kit.SetFontSize(btn.label, 9, "")
+            cpuSortButtons[modeKey] = btn
+        end
 
         local memCard = createSectionCard(p, colW, 334, "Top 10 Addons by Memory")
         memCard:SetPoint("TOPLEFT", cpuCard, "TOPRIGHT", 10, 0)
 
         for i = 1, 10 do
             local cb = createDetailsBar(cpuCard, colW - 14, Kit.COLORS.good)
-            cb:SetPoint("TOPLEFT", cpuCard, "TOPLEFT", 7, -26 - (i - 1) * 30)
+            cb:SetPoint("TOPLEFT", cpuCard, "TOPLEFT", 7, -44 - (i - 1) * 28)
+            cb:EnableMouse(true)
+            cb:SetScript("OnEnter", function(self)
+                local it = self.item
+                if not it then return end
+                GameTooltip:SetOwner(self, "ANCHOR_NONE")
+                GameTooltip:ClearAllPoints()
+                GameTooltip:SetPoint("TOPLEFT", self, "TOPRIGHT", 8, 0)
+                GameTooltip:ClearLines()
+                GameTooltip:AddLine(it.name, 0.30, 0.76, 0.98)
+                GameTooltip:AddDoubleLine("Recent Avg CPU", string.format("%.3f ms", it.ms or 0), 0.78, 0.84, 0.90, 1, 1, 1)
+                GameTooltip:AddDoubleLine("Session Avg CPU", string.format("%.3f ms", it.sessionMs or 0), 0.78, 0.84, 0.90, 1, 1, 1)
+                GameTooltip:AddDoubleLine("Encounter Avg CPU", string.format("%.3f ms", it.encounterMs or 0), 0.78, 0.84, 0.90, 1, 1, 1)
+                GameTooltip:AddDoubleLine("All-Time Peak", string.format("%.2f ms", it.peakMs or 0), 0.78, 0.84, 0.90, 1, 1, 1)
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddDoubleLine("Spikes > 10 ms", tostring(it.over10 or 0), 0.78, 0.84, 0.90, 1, 0.82, 0.25)
+                GameTooltip:AddDoubleLine("Spikes > 50 ms", tostring(it.over50 or 0), 0.78, 0.84, 0.90, 1, 0.55, 0.25)
+                GameTooltip:AddDoubleLine("Spikes > 100 ms", tostring(it.over100 or 0), 0.78, 0.84, 0.90, 1, 0.33, 0.36)
+                GameTooltip:Show()
+            end)
+            cb:SetScript("OnLeave", function(self)
+                if GameTooltip:IsOwned(self) then
+                    GameTooltip:Hide()
+                end
+            end)
             cpuBars[i] = cb
 
             local mb = createDetailsBar(memCard, colW - 14, Kit.COLORS.accent)

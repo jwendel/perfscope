@@ -155,6 +155,7 @@ function Recorder.StartSession()
             fpsSum = 0,
             fps1LowMin = nil,
             frameMsMax = 0,
+            frameJitterMaxMs = 0,
             worldPingMin = nil,
             worldPingMax = nil,
             worldPingSum = 0,
@@ -164,6 +165,8 @@ function Recorder.StartSession()
             bwInMax = 0,
             bwOutMax = 0,
             memMaxKB = 0,
+            gcRateMaxKBs = 0,
+            gcSweepCount = 0,
             addonCpuMaxMs = 0,
             appCpuMaxMs = 0,
             freezeCount = 0,
@@ -245,6 +248,9 @@ local function onStatsUpdated(cur)
     if cur.maxFrameMs > s.frameMsMax then
         s.frameMsMax = round1(cur.maxFrameMs)
     end
+    if cur.frameJitterMs and cur.frameJitterMs > (s.frameJitterMaxMs or 0) then
+        s.frameJitterMaxMs = round2(cur.frameJitterMs)
+    end
 
     if cur.worldPing > 0 then
         s.worldPingSum = s.worldPingSum + cur.worldPing
@@ -260,6 +266,10 @@ local function onStatsUpdated(cur)
 
     local memKB = cur.luaMemKB > 0 and cur.luaMemKB or cur.addonMemKB
     if memKB > s.memMaxKB then s.memMaxKB = math.floor(memKB) end
+    if cur.gcRateKBs and cur.gcRateKBs > (s.gcRateMaxKBs or 0) then
+        s.gcRateMaxKBs = round1(cur.gcRateKBs)
+    end
+    s.gcSweepCount = cur.gcSweepCount or 0
     if cur.overallCpuMs and cur.overallCpuMs > s.addonCpuMaxMs then
         s.addonCpuMaxMs = round2(cur.overallCpuMs)
     end

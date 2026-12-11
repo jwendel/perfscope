@@ -13,13 +13,13 @@ Inspired by [NetStats](https://www.curseforge.com/wow/addons/netstats), expanded
 | Metric | Source API | Notes |
 | --- | --- | --- |
 | **FPS & 1% Low FPS** | `GetFramerate()`, `OnUpdate` 240-frame ring | Live FPS, 1% low FPS, and scaled history graph |
-| **Frame Time, Freezes & Stutters** | `OnUpdate` delta | Avg / p99 / peak frame time (ms), stutters (≥100 ms), freezes (≥250 ms), scaled frame-time graph |
+| **Frame Time, Jitter & Freezes** | `OnUpdate` delta | Avg / p99 / peak frame time (ms), frame-to-frame jitter (`±ms`), stutters (≥100 ms), freezes (≥250 ms), scaled frame-time graph |
 | **Home & World Ping + Jitter** | `GetNetStats()` | Home/world ping, rolling baseline, EMA jitter, spike count, scaled world-ping graph |
 | **Net Loss / Health** | `GetNetStats()` + passive 60s anomaly estimator | Uses native 5th return if exposed; otherwise estimates loss/instability from socket stalls, severe spikes, and world/home divergence + optional scaled loss graph |
 | **Bandwidth & IP Protocol** | `GetNetStats()`, `GetNetIpTypes()` | Download/upload KB/s, IPv4/IPv6 detection, scaled bandwidth-in graph |
 | **Streaming / Background DL** | `GetAvailableBandwidth()`, `GetDownloadedPercentage()`, `GetBackgroundLoadingStatus()`, `GetFileStreamingStatus()` | Captured & displayed in tooltip when active |
-| **Addon & Lua Memory** | `collectgarbage("count")`, `UpdateAddOnMemoryUsage()` | Total addon & Lua heap, Top 5 memory addons, optional scaled memory graph |
-| **Addon & App CPU** | `C_AddOnProfiler` (dynamic `Enum.AddOnProfilerMetric`) | Captures every available metric for overall addons, game app, PerfScope, and Top 10 CPU addons + dual-layer scaled CPU graph |
+| **UI Lua Memory & GC Churn** | `collectgarbage("count")`, on-demand `UpdateAddOnMemoryUsage()` | Live UI Lua heap, allocation churn rate (`+KB/s`), GC sweep counter, Top 10 memory addons (on-demand), optional scaled UI Lua Memory graph |
+| **Addon & App CPU + Spikes** | `C_AddOnProfiler` (dynamic `Enum.AddOnProfilerMetric`) | Captures every available metric for overall addons, game app, PerfScope, and Top 10 CPU addons sortable by Recent / Session / Peak / `>10ms` spikes + dual-layer scaled CPU graph |
 | **Environment & Context** | `GetBuildInfo()`, `GetPhysicalScreenSize()`, `C_VideoOptions`, `GetCVar`, `GetInstanceInfo()`, `C_Map` | Captures `gxApi`, GPU adapter, resolution, `disableServerNagle`, `useIPv6`, combat state, group size, and zone |
 | **Session Recording & API Audit** | `SavedVariables: PerfScopeDB` | Persists session summaries, 5s snapshots, anomaly events, final profiler tables, and a live client API audit |
 

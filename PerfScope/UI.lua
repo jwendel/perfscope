@@ -631,12 +631,13 @@ local function populateTooltip(anchorFrame, refreshCpu)
     GameTooltip:AddLine(" ")
     GameTooltip:AddLine("Performance", 1.0, 0.82, 0.25)
     GameTooltip:AddDoubleLine("FPS / 1% Low", string.format("%.1f / %.1f fps", cur.fps, cur.fps1Low), 0.78, 0.84, 0.90, 1, 1, 1)
-    GameTooltip:AddDoubleLine("Frame Time (avg / p99 / pk)", string.format("%.1f / %.1f / %.1f ms", cur.avgFrameMs, cur.p99FrameMs, cur.maxFrameMs), 0.78, 0.84, 0.90, 1, 1, 1)
+    GameTooltip:AddDoubleLine("Frame Time (avg / p99 / pk)", string.format("%.1f / %.1f / %.1f ms (±%.1f)", cur.avgFrameMs, cur.p99FrameMs, cur.maxFrameMs, cur.frameJitterMs or 0), 0.78, 0.84, 0.90, 1, 1, 1)
     GameTooltip:AddDoubleLine("Freezes / Stutters", string.format("%d / %d (last %.0f ms)", cur.freezeCount, cur.stutterCount, cur.lastFreezeMs), 0.78, 0.84, 0.90, 1, 1, 1)
+    local gcSuffix = string.format("+%.0f KB/s | %d GC", cur.gcRateKBs or 0, cur.gcSweepCount or 0)
     if cur.addonMemKB > 0 then
-        GameTooltip:AddDoubleLine("Memory (Addons / Lua)", string.format("%s / %s", Kit.FormatMemory(cur.addonMemKB), Kit.FormatMemory(cur.luaMemKB)), 0.78, 0.84, 0.90, 1, 1, 1)
+        GameTooltip:AddDoubleLine("Memory (Addons / Lua)", string.format("%s / %s (%s)", Kit.FormatMemory(cur.addonMemKB), Kit.FormatMemory(cur.luaMemKB), gcSuffix), 0.78, 0.84, 0.90, 1, 1, 1)
     else
-        GameTooltip:AddDoubleLine("Lua Heap Memory", Kit.FormatMemory(cur.luaMemKB), 0.78, 0.84, 0.90, 1, 1, 1)
+        GameTooltip:AddDoubleLine("UI Lua Heap / Churn", string.format("%s (%s)", Kit.FormatMemory(cur.luaMemKB), gcSuffix), 0.78, 0.84, 0.90, 1, 1, 1)
     end
     if cur.profilerEnabled and cur.overallCpuMs then
         GameTooltip:AddDoubleLine(
@@ -678,12 +679,45 @@ local function populateTooltip(anchorFrame, refreshCpu)
     end
 end
 
+local function pinTopLeft(saveToDb)
+    if not mainFrame then
+        return
+    end
+    local left = mainFrame:GetLeft()
+    local top = mainFrame:GetTop()
+    local uiTop = UIParent and UIParent:GetTop()
+    if not (left and top and uiTop) then
+        return
+    end
+    local frameScale = mainFrame:GetEffectiveScale() or 1
+    local uiScale = UIParent:GetEffectiveScale() or 1
+    if frameScale <= 0 then
+        return
+    end
+    local x = math.floor(left + 0.5)
+    local y = math.floor((top - (uiTop * uiScale / frameScale)) + 0.5)
+    mainFrame:ClearAllPoints()
+    mainFrame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", x, y)
+    if mainFrame.SetUserPlaced then
+        mainFrame:SetUserPlaced(false)
+    end
+    if saveToDb and ns.db then
+        ns.db.position = {
+            point = "TOPLEFT",
+            relativePoint = "TOPLEFT",
+            x = x,
+            y = y,
+        }
+    end
+end
+
 function UI.ApplyLayout()
     if not mainFrame or not ns.db then
         return
     end
 
-    if ns.db.position and ns.db.position.point ~= "TOPLEFT" and (mainFrame:GetHeight() or 0) > 0 then
+    local curPoint = mainFrame:GetPoint(1)
+    if curPoint and curPoint ~= "TOPLEFT" and (mainFrame:GetHeight() or 0) > 0 then
         pinTopLeft(true)
     end
 
@@ -759,35 +793,6 @@ function UI.ApplyLayout()
     end
 end
 
-local function pinTopLeft(saveToDb)
-    if not mainFrame then
-        return
-    end
-    local left = mainFrame:GetLeft()
-    local top = mainFrame:GetTop()
-    local uiTop = UIParent and UIParent:GetTop()
-    if not (left and top and uiTop) then
-        return
-    end
-    local frameScale = mainFrame:GetEffectiveScale() or 1
-    local uiScale = UIParent:GetEffectiveScale() or 1
-    if frameScale <= 0 then
-        return
-    end
-    local x = math.floor(left + 0.5)
-    local y = math.floor((top - (uiTop * uiScale / frameScale)) + 0.5)
-    mainFrame:ClearAllPoints()
-    mainFrame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", x, y)
-    if saveToDb and ns.db then
-        ns.db.position = {
-            point = "TOPLEFT",
-            relativePoint = "TOPLEFT",
-            x = x,
-            y = y,
-        }
-    end
-end
-
 function UI.ApplyPosition()
     if not mainFrame or not ns.db or not ns.db.position then
         return
@@ -795,6 +800,9 @@ function UI.ApplyPosition()
     local pos = ns.db.position
     mainFrame:ClearAllPoints()
     mainFrame:SetPoint(pos.point or "TOPLEFT", UIParent, pos.relativePoint or "TOPLEFT", pos.x or 24, pos.y or -120)
+    if mainFrame.SetUserPlaced then
+        mainFrame:SetUserPlaced(false)
+    end
 end
 
 local function fmtHudFps(lo, nowVal, hi)
@@ -806,8 +814,8 @@ end
 local function fmtHudLoss(_, nowVal, hi, _, health)
     return string.format("now %.1f%%  pk %.1f%% [%s]", nowVal, hi, health or "Good")
 end
-local function fmtHudFrame(_, nowVal, hi)
-    return string.format("now %.1f  pk %.1f ms", nowVal, hi)
+local function fmtHudFrame(_, nowVal, hi, _, jitterMs)
+    return string.format("now %.1f  pk %.1f  ±%.1f ms", nowVal, hi, jitterMs or 0)
 end
 local function fmtHudBw(_, nowVal, hi)
     return string.format("in %.1f  pk %.1f KB/s", nowVal, hi)
@@ -815,8 +823,8 @@ end
 local function fmtHudCpu(_, nowVal, fgHi, _, appCpuMs)
     return string.format("|cff42e080add|r %.2f (pk %.2f)  |cff6bb8ffapp|r %.1f", nowVal, fgHi, appCpuMs or 0)
 end
-local function fmtHudMem(lo, nowVal, hi)
-    return string.format("%.0f-%.0f (%.1f MB)", lo, hi, nowVal)
+local function fmtHudMem(_, nowVal, _, _, gcRateKBs)
+    return string.format("%.1f MB  +%.0f KB/s", nowVal, gcRateKBs or 0)
 end
 
 function UI.Refresh(cur)
@@ -953,7 +961,7 @@ function UI.Refresh(cur)
         Kit.UpdateAreaChart(charts.loss, ns.stats.history.lossPct, Kit.SCALE_STEPS.loss, Kit.LossColor, fmtHudLoss, nil, health)
     end
     if charts.frametime:IsShown() then
-        Kit.UpdateAreaChart(charts.frametime, ns.stats.history.frameMs, Kit.SCALE_STEPS.frametime, Kit.FrameTimeColor, fmtHudFrame)
+        Kit.UpdateAreaChart(charts.frametime, ns.stats.history.frameMs, Kit.SCALE_STEPS.frametime, Kit.FrameTimeColor, fmtHudFrame, nil, cur.frameJitterMs)
     end
     if charts.bandwidth:IsShown() then
         Kit.UpdateAreaChart(charts.bandwidth, ns.stats.history.bwIn, Kit.SCALE_STEPS.bandwidth, Kit.BwColor, fmtHudBw)
@@ -962,7 +970,7 @@ function UI.Refresh(cur)
         Kit.UpdateAreaChart(charts.cpu, ns.stats.history.addonCpuMs, Kit.SCALE_STEPS.cpu, Kit.CpuColor, fmtHudCpu, ns.stats.history.appCpuMs, cur.appCpuMs)
     end
     if charts.memory:IsShown() then
-        Kit.UpdateAreaChart(charts.memory, ns.stats.history.memMB, Kit.SCALE_STEPS.memory, Kit.MemColor, fmtHudMem)
+        Kit.UpdateAreaChart(charts.memory, ns.stats.history.memMB, Kit.SCALE_STEPS.memory, Kit.MemColor, fmtHudMem, nil, cur.gcRateKBs)
     end
 
     if dbg then
@@ -1046,6 +1054,9 @@ local function buildUI()
     mainFrame:SetFrameStrata("MEDIUM")
     mainFrame:SetClampedToScreen(true)
     mainFrame:SetMovable(true)
+    if mainFrame.SetDontSavePosition then
+        mainFrame:SetDontSavePosition(true)
+    end
     mainFrame:EnableMouse(true)
     mainFrame:RegisterForDrag("LeftButton")
     Kit.ApplyFlatBackdrop(mainFrame, Kit.COLORS.bg, Kit.COLORS.border, 0.84)
@@ -1307,6 +1318,10 @@ function PerfScope_OnAddonCompartmentLeave()
 end
 
 ns.RegisterCallback("ADDON_INITIALIZED", buildUI)
+ns.RegisterCallback("PLAYER_READY", function()
+    UI.ApplyPosition()
+    UI.ApplyLayout()
+end)
 ns.RegisterCallback("STATS_UPDATED", UI.Refresh)
 ns.RegisterCallback("CONFIG_RESET", function()
     UI.ApplyPosition()
