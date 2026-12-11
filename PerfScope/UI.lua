@@ -1017,7 +1017,7 @@ end
 -- ============================================================================
 
 local HUD_WIDTH = 300
-local COMPACT_WIDTH = 296
+local COMPACT_WIDTH = 308
 local COMPACT_HEIGHT = 26
 local PAD = 8
 local HEADER_H = 24
@@ -1445,9 +1445,9 @@ function UI.Refresh(cur)
         local cpuStr
         if cur.overallCpuMs then
             local cr, cg, cb = Kit.CpuColor(cur.overallCpuMs)
-            cpuStr = string.format("|cff8fa2b8CPU|r |cff%02x%02x%02x%.2fms|r", cr * 255, cg * 255, cb * 255, cur.overallCpuMs)
+            cpuStr = string.format("|cff8fa2b8AddOns|r |cff%02x%02x%02x%.2fms|r", cr * 255, cg * 255, cb * 255, cur.overallCpuMs)
         else
-            cpuStr = "|cff8fa2b8CPU|r n/a"
+            cpuStr = "|cff8fa2b8AddOns|r n/a"
         end
         cText:SetText(fpsHex .. sep .. pingHex .. sep .. lossHex .. sep .. cpuStr)
         if dbg then

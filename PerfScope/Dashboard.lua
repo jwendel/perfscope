@@ -4,13 +4,14 @@ local Dashboard = {}
 ns.dashboard = Dashboard
 
 local WIN_W = 820
-local WIN_H = 524
+local WIN_H = 610
 local PAD = 10
 local HEADER_H = 28
 local TAB_H = 24
 
 local DIAG_COLS = 60
 local REPLAY_COLS = 110
+local SESSION_LIST_SLOTS = 17
 
 local frame = nil
 local activeTab = "diagnostics"
@@ -24,6 +25,7 @@ local diagRangeButtons = {}
 local diagCharts = {}
 local diagSyncGroup = nil
 local incidentText = nil
+local clearIncBtn = nil
 local envFooterText = nil
 local envFooterFrame = nil
 
@@ -51,11 +53,12 @@ local scaleValText, alphaValText, alphaSlider, auditText, debugToggleBtn = nil, 
 -- Reusable scratch arrays (zero per-tick table allocations)
 local diagVals = {}
 for i = 1, 9 do diagVals[i] = {} end
-local diagAppCpuVals = {}
+local diagAppCpuVals, diagHomePingVals, diagBwOutVals = {}, {}, {}
 local diagEvFlags, diagTimeLabels = {}, {}
 local diagCombatFlags, diagBgCapFlags = {}, {}
-local replayVals, replayBgVals, replayTimeLabels = {}, {}, {}
-local replayCombatFlags, replayBgCapFlags = {}, {}
+local replayVals, replayBgVals, replayTimeLabels, replayEvFlags = {}, {}, {}, {}
+local replayBuckets = {}
+local replaySessionRef = nil
 local cpuSortScratch = {}
 
 local EVENT_FLAG_BITS = { 1, 2, 4, 8, 16, 32 }
@@ -161,11 +164,34 @@ local function createHealthCard(parent, width, height)
     card.secondary = secondary
 
     card:SetScript("OnEnter", function(self)
-        if not self.detailText then return end
+        local lines = self.tooltipLines
+        if not lines then return end
+        local C = ns.uiKit.COLORS
+        local function toneRgb(tone)
+            if tone == "bad" then return C.bad[1], C.bad[2], C.bad[3]
+            elseif tone == "warn" then return C.warn[1], C.warn[2], C.warn[3]
+            elseif tone == "good" then return C.good[1], C.good[2], C.good[3]
+            elseif tone == "info" then return C.accent[1], C.accent[2], C.accent[3]
+            end
+            return 1, 1, 1
+        end
+        local br, bg, bb = toneRgb(self.statusKey)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:ClearLines()
-        GameTooltip:AddDoubleLine(self.titleText or "", self.badgeText or "", 0.30, 0.76, 0.98, 1, 1, 1)
-        GameTooltip:AddLine(self.detailText, 0.88, 0.92, 0.96, true)
+        GameTooltip:AddDoubleLine(self.titleText or "", self.badgeText or "", C.accent[1], C.accent[2], C.accent[3], br, bg, bb)
+        for i = 1, #lines do
+            local row = lines[i]
+            if row.section then
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddLine(row.section, 1.0, 0.82, 0.28)
+            elseif row.note then
+                GameTooltip:AddLine(" ")
+                GameTooltip:AddLine(row.note, 0.56, 0.65, 0.74, true)
+            elseif row.label then
+                local vr, vg, vb = toneRgb(row.tone)
+                GameTooltip:AddDoubleLine(row.label, row.value or "", 0.76, 0.82, 0.88, vr, vg, vb)
+            end
+        end
         GameTooltip:Show()
     end)
     card:SetScript("OnLeave", function(self)
@@ -312,16 +338,22 @@ local function onDiagSyncTooltip(group, colIdx, plot)
         end
         return
     end
-    local timeLbl = c1._colTimeLabels[colIdx] or formatAgo((c1.numCols - colIdx) * (c1._sampleStepSec or 1))
+    local stepSec = c1._sampleStepSec or 1
+    local agoSec = (c1.numCols - colIdx) * stepSec
+    local timeLbl = c1._colTimeLabels[colIdx] or formatAgo(agoSec)
     local flags = c1._colFlags[colIdx] or 0
     local sampleCount = c1._lastSeriesCount or 0
     local dataIdx = colIdx - (c1.numCols - sampleCount)
     local tagStr = ""
+    local homePingV, bwOutV = 0, 0
     if dataIdx >= 1 and dataIdx <= sampleCount then
         if diagCombatFlags[dataIdx] == 1 then tagStr = tagStr .. " [Combat]" end
         if diagBgCapFlags[dataIdx] == 1 then tagStr = tagStr .. " [BG Cap]" end
+        homePingV = diagHomePingVals[dataIdx] or 0
+        bwOutV = diagBwOutVals[dataIdx] or 0
     end
 
+    local Kit = ns.uiKit
     GameTooltip:SetOwner(plot, "ANCHOR_CURSOR")
     GameTooltip:ClearLines()
     GameTooltip:AddDoubleLine("Synced Timeline Snapshot", timeLbl .. tagStr, 0.30, 0.76, 0.98, 0.72, 0.80, 0.88)
@@ -337,15 +369,48 @@ local function onDiagSyncTooltip(group, colIdx, plot)
     local memV   = diagCharts[8]._colVals[colIdx] or 0
     local gcV    = diagCharts[9]._colVals[colIdx] or 0
 
-    GameTooltip:AddDoubleLine("Rendering", string.format("%.0f fps | pk %.1fms | ±%.1fms", fpsV, frameV, jitV), 0.78, 0.84, 0.90, 1, 1, 1)
-    GameTooltip:AddDoubleLine("Network", string.format("%.0fms | %.1f%% loss | %.1f KB/s", pingV, lossV, bwV), 0.78, 0.84, 0.90, 1, 1, 1)
-    GameTooltip:AddDoubleLine("CPU (Add / App)", string.format("%.2f ms / %.1f ms", cpuV, appV), 0.78, 0.84, 0.90, 1, 1, 1)
-    GameTooltip:AddDoubleLine("UI Lua / Churn", string.format("%.1f MB | +%.0f KB/s", memV, gcV), 0.78, 0.84, 0.90, 1, 1, 1)
+    local fr, fg, fb = Kit.FpsColor(fpsV)
+    local tr, tg, tb = Kit.FrameTimeColor(frameV)
+    local pr, pg, pb = Kit.PingColor(pingV)
+    local lr, lg, lb = Kit.LossColor(lossV)
+    local cr, cg, cb = Kit.CpuColor(cpuV)
+    local mr, mg, mb = Kit.MemColor(memV)
 
-    local evStr = ns.uiKit.FormatEventFlags(flags)
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Rendering", 1.0, 0.82, 0.28)
+    GameTooltip:AddDoubleLine("FPS", string.format("%.0f fps", fpsV), 0.76, 0.82, 0.88, fr, fg, fb)
+    GameTooltip:AddDoubleLine("Frame Peak / Jitter", string.format("%.1f ms  (±%.1f ms)", frameV, jitV), 0.76, 0.82, 0.88, tr, tg, tb)
+
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Network", 1.0, 0.82, 0.28)
+    GameTooltip:AddDoubleLine("World / Home Ping", string.format("%.0f / %.0f ms", pingV, homePingV), 0.76, 0.82, 0.88, pr, pg, pb)
+    GameTooltip:AddDoubleLine("Net Loss / Instability", string.format("%.1f%%", lossV), 0.76, 0.82, 0.88, lr, lg, lb)
+    GameTooltip:AddDoubleLine("Bandwidth (In / Out)", string.format("%.1f / %.1f KB/s", bwV, bwOutV), 0.76, 0.82, 0.88, 1, 1, 1)
+
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("CPU & UI Lua", 1.0, 0.82, 0.28)
+    GameTooltip:AddDoubleLine("Addons / App CPU", string.format("%.2f ms / %.1f ms", cpuV, appV), 0.76, 0.82, 0.88, cr, cg, cb)
+    GameTooltip:AddDoubleLine("UI Lua / Alloc Churn", string.format("%.1f MB  (+%.0f KB/s)", memV, gcV), 0.76, 0.82, 0.88, mr, mg, mb)
+
+    local evStr = Kit.FormatEventFlags(flags)
     if evStr then
         GameTooltip:AddLine(" ")
-        GameTooltip:AddDoubleLine("Incident", evStr, 1.0, 0.78, 0.22, 1.0, 0.42, 0.42)
+        GameTooltip:AddDoubleLine("Incidents", evStr, 1.0, 0.78, 0.22, 1.0, 0.42, 0.42)
+        -- Match exact incident descriptions from the live feed around this timestamp
+        local incList = ns.stats and ns.stats.incidents or nil
+        if incList and #incList > 0 then
+            local targetEpoch = time() - agoSec
+            local tol = math.max(stepSec, 2.5)
+            local shown = 0
+            for i = #incList, 1, -1 do
+                local it = incList[i]
+                if it.t and math.abs(it.t - targetEpoch) <= tol then
+                    GameTooltip:AddLine("  " .. tostring(it.message or ""), 0.95, 0.78, 0.52, true)
+                    shown = shown + 1
+                    if shown >= 3 then break end
+                end
+            end
+        end
     end
     GameTooltip:Show()
 end
@@ -388,7 +453,8 @@ local function refreshDiagnostics()
             card.secondary:SetText(info.secondary)
             card.titleText = info.title
             card.badgeText = info.badge
-            card.detailText = info.detail
+            card.statusKey = info.status
+            card.tooltipLines = info.tooltipLines
         end
     end
 
@@ -424,8 +490,10 @@ local function refreshDiagnostics()
     extractRingWindow(lh.frameMs, diagVals[2], DIAG_COLS, bucketSize, "max")
     extractRingWindow(lh.frameJitterMs, diagVals[3], DIAG_COLS, bucketSize, "max")
     extractRingWindow(lh.worldPing, diagVals[4], DIAG_COLS, bucketSize, "max")
+    extractRingWindow(lh.homePing, diagHomePingVals, DIAG_COLS, bucketSize, "max")
     extractRingWindow(lh.lossPct, diagVals[5], DIAG_COLS, bucketSize, "max")
     extractRingWindow(lh.bwIn, diagVals[6], DIAG_COLS, bucketSize, "max")
+    extractRingWindow(lh.bwOut, diagBwOutVals, DIAG_COLS, bucketSize, "max")
     extractRingWindow(lh.addonCpuMs, diagVals[7], DIAG_COLS, bucketSize, "max")
     extractRingWindow(lh.appCpuMs, diagAppCpuVals, DIAG_COLS, bucketSize, "max")
     extractRingWindow(lh.memMB, diagVals[8], DIAG_COLS, bucketSize, "max")
@@ -441,16 +509,25 @@ local function refreshDiagnostics()
     Kit.UpdateAreaChartFromArrays(diagCharts[8], diagVals[8], count, Kit.SCALE_STEPS.memory, Kit.MemColor, fmtGridMem, nil, diagEvFlags, diagTimeLabels, nil, stepSec)
     Kit.UpdateAreaChartFromArrays(diagCharts[9], diagVals[9], count, Kit.SCALE_STEPS.gcRate, Kit.GcRateColor, fmtGridGc, nil, diagEvFlags, diagTimeLabels, cur, stepSec)
 
-    -- 4. Live Incident Feed (newest 3 problems/events)
+    -- 4. Live Incident Feed (newest 4 problems/events)
     local inc = ns.stats.incidents or {}
+    local probe = ns.probe and ns.probe.GetState() or nil
+    local hasClearable = (#inc > 0) or (probe and (probe.lossPct or 0) > 0)
+    if clearIncBtn then
+        clearIncBtn:SetShown(hasClearable)
+    end
     if #inc == 0 then
-        incidentText:SetText("|cff42e080No freezes, stutters, ping spikes, socket stalls, or >50ms addon spikes detected this session.|r")
+        incidentText:SetText("|cff42e080No freezes, stutters, ping spikes, socket stalls, or >50ms addon spikes detected.|r")
     else
         local lines = {}
-        local startIdx = math.max(1, #inc - 2)
+        local startIdx = math.max(1, #inc - 3)
         for i = #inc, startIdx, -1 do
             local it = inc[i]
-            table.insert(lines, string.format("|cff6b7d94[+%s]|r  %s  %s", formatDuration(it.offsetSec), formatIncidentKind(it.kind), tostring(it.message or "")))
+            local msg = tostring(it.message or "")
+            if #msg > 44 then
+                msg = msg:sub(1, 41) .. "..."
+            end
+            table.insert(lines, string.format("|cff6b7d94[+%s]|r %s %s", formatDuration(it.offsetSec), formatIncidentKind(it.kind), msg))
         end
         incidentText:SetText(table.concat(lines, "\n"))
     end
@@ -592,102 +669,6 @@ local function fmtReplaySummary(lo, nowVal, hi, _, unit)
     return string.format("min %.1f  end %.1f  max %.1f %s", lo, nowVal, hi, unit or "")
 end
 
-local function onReplayTooltip(chart, colIdx, timeLbl, val, bgVal)
-    local sampleCount = chart._lastSeriesCount or 0
-    local dataIdx = colIdx - (chart.numCols - sampleCount)
-    local tagStr = ""
-    if dataIdx >= 1 and dataIdx <= sampleCount then
-        if replayCombatFlags[dataIdx] == 1 then tagStr = tagStr .. " [Combat]" end
-        if replayBgCapFlags[dataIdx] == 1 then tagStr = tagStr .. " [BG Cap]" end
-    end
-
-    GameTooltip:AddDoubleLine(chart.header:GetText() or "Session Replay", timeLbl .. tagStr, 0.30, 0.76, 0.98, 0.72, 0.80, 0.88)
-    if replayMetric == "fps" then
-        GameTooltip:AddDoubleLine("FPS", string.format("%.1f fps", val), 0.78, 0.84, 0.90, 1, 1, 1)
-    elseif replayMetric == "frametime" then
-        GameTooltip:AddDoubleLine("Frame Time Peak", string.format("%.1f ms", val), 0.78, 0.84, 0.90, 1, 1, 1)
-    elseif replayMetric == "ping" then
-        GameTooltip:AddDoubleLine("World Ping", string.format("%.0f ms", val), 0.78, 0.84, 0.90, 1, 1, 1)
-    elseif replayMetric == "cpu" then
-        GameTooltip:AddDoubleLine("Addons CPU", string.format("%.2f ms", val), 0.26, 0.88, 0.50, 1, 1, 1)
-        if bgVal ~= nil then
-            GameTooltip:AddDoubleLine("App CPU", string.format("%.2f ms", bgVal), 0.42, 0.72, 1.00, 1, 1, 1)
-        end
-    else
-        GameTooltip:AddDoubleLine("UI Lua Heap", string.format("%.1f MB", val), 0.78, 0.84, 0.90, 1, 1, 1)
-    end
-end
-
-local function refreshSessionReplay(sess)
-    local Kit = ns.uiKit
-    for k, btn in pairs(replayMetricButtons) do
-        btn:SetActive(k == replayMetric)
-    end
-
-    local samples = sess and sess.samples or nil
-    local total = samples and #samples or 0
-    if total == 0 then
-        replayChart._lastSeriesCount = 0
-        replayChart.header:SetText("Session Replay (no samples yet)")
-        Kit.UpdateAreaChartFromArrays(replayChart, replayVals, 0, Kit.SCALE_STEPS.fps, Kit.FpsColor, fmtReplaySummary, nil, nil, replayTimeLabels, "")
-        return
-    end
-
-    local colIndex, bgColIndex, steps, colorFn, title, unit, aggMode
-    if replayMetric == "fps" then
-        colIndex, steps, colorFn, title, unit, aggMode = 2, Kit.SCALE_STEPS.fps, Kit.FpsColor, "Session FPS Replay", "fps", "min"
-    elseif replayMetric == "frametime" then
-        colIndex, steps, colorFn, title, unit, aggMode = 4, Kit.SCALE_STEPS.frametime, Kit.FrameTimeColor, "Session Frame Time Peak", "ms", "max"
-    elseif replayMetric == "ping" then
-        colIndex, steps, colorFn, title, unit, aggMode = 6, Kit.SCALE_STEPS.ping, Kit.PingColor, "Session World Ping", "ms", "max"
-    elseif replayMetric == "cpu" then
-        colIndex, bgColIndex, steps, colorFn, title, unit, aggMode = 11, 12, Kit.SCALE_STEPS.cpu, Kit.CpuColor, "Session CPU Addons / App", "ms", "max"
-    else
-        colIndex, steps, colorFn, title, unit, aggMode = 13, Kit.SCALE_STEPS.memory, Kit.MemColor, "Session UI Lua Memory", "MB", "max"
-    end
-
-    local outCount = math.min(total, REPLAY_COLS)
-    local useBg = bgColIndex ~= nil
-    for b = 1, outCount do
-        local s0 = math.floor(((b - 1) * total) / outCount) + 1
-        local s1 = math.max(s0, math.floor((b * total) / outCount))
-        local acc, bgAcc = nil, nil
-        local combatFlag, bgCapFlag = 0, 0
-        local lastT = 0
-        for k = s0, s1 do
-            local row = samples[k]
-            if row then
-                local v = row[colIndex] or 0
-                if aggMode == "min" then
-                    if v > 0 and (acc == nil or v < acc) then acc = v end
-                else
-                    if acc == nil or v > acc then acc = v end
-                end
-                if useBg then
-                    local bv = row[bgColIndex] or 0
-                    if bgAcc == nil or bv > bgAcc then bgAcc = bv end
-                end
-                if row[14] == 1 then combatFlag = 1 end
-                if row[18] == 1 then bgCapFlag = 1 end
-                lastT = row[1] or lastT
-            end
-        end
-        replayVals[b] = acc or 0
-        if useBg then replayBgVals[b] = bgAcc or 0 end
-        replayCombatFlags[b] = combatFlag
-        replayBgCapFlags[b] = bgCapFlag
-        replayTimeLabels[b] = "+" .. formatDuration(lastT)
-    end
-
-    replayChart._lastSeriesCount = outCount
-    replayChart.ignoreZeroMin = (replayMetric == "fps" or replayMetric == "ping" or replayMetric == "memory")
-    replayChart.header:SetText(title)
-    Kit.UpdateAreaChartFromArrays(
-        replayChart, replayVals, outCount, steps, colorFn, fmtReplaySummary,
-        useBg and replayBgVals or nil, nil, replayTimeLabels, unit
-    )
-end
-
 local function formatSessionEventDetail(ev)
     if type(ev.detail) ~= "table" then
         return ""
@@ -707,6 +688,233 @@ local function formatSessionEventDetail(ev)
         return tostring(d.zone)
     end
     return ""
+end
+
+local function eventKindToFlag(kind)
+    local S = ns.stats
+    if not S then return 0 end
+    if kind == "freeze" then return S.EVENT_FREEZE
+    elseif kind == "stutter" then return S.EVENT_STUTTER
+    elseif kind == "ping_spike" then return S.EVENT_PING_SPIKE
+    elseif kind == "gc_sweep" then return S.EVENT_GC_SWEEP
+    elseif kind == "addon_spike" then return S.EVENT_ADDON_SPIKE
+    elseif kind == "bw_stall" then return S.EVENT_BW_STALL
+    end
+    return 0
+end
+
+local function onReplayTooltip(chart, colIdx, timeLbl, val, bgVal, flags)
+    local sampleCount = chart._lastSeriesCount or 0
+    local dataIdx = colIdx - (chart.numCols - sampleCount)
+    local bkt = (dataIdx >= 1 and dataIdx <= sampleCount) and replayBuckets[dataIdx] or nil
+    local tagStr = ""
+    if bkt then
+        if bkt.inCombat == 1 then tagStr = tagStr .. " [Combat]" end
+        if bkt.bgCapped == 1 then tagStr = tagStr .. " [BG Cap]" end
+        if (bkt.groupSize or 1) > 1 then tagStr = tagStr .. string.format(" [Grp %d]", bkt.groupSize) end
+    end
+
+    local Kit = ns.uiKit
+    GameTooltip:AddDoubleLine("Session Replay Snapshot", timeLbl .. tagStr, 0.30, 0.76, 0.98, 0.72, 0.80, 0.88)
+    if not bkt then
+        GameTooltip:AddDoubleLine(chart.header:GetText() or "Value", string.format("%.1f", val or 0), 0.78, 0.84, 0.90, 1, 1, 1)
+        return
+    end
+
+    local fr, fg, fb = Kit.FpsColor(bkt.fps)
+    local tr, tg, tb = Kit.FrameTimeColor(bkt.frameMs)
+    local pr, pg, pb = Kit.PingColor(bkt.worldPing)
+    local lr, lg, lb = Kit.LossColor(bkt.lossPct)
+    local cr, cg, cb = Kit.CpuColor(bkt.addonCpuMs)
+    local mr, mg, mb = Kit.MemColor(bkt.memMB)
+
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Rendering", 1.0, 0.82, 0.28)
+    GameTooltip:AddDoubleLine("FPS / 1% Low", string.format("%.1f / %.1f fps", bkt.fps, bkt.fps1Low), 0.76, 0.82, 0.88, fr, fg, fb)
+    GameTooltip:AddDoubleLine("Frame Peak / Jitter", string.format("%.1f ms  (±%.2f ms)", bkt.frameMs, bkt.frameJitterMs), 0.76, 0.82, 0.88, tr, tg, tb)
+
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Network", 1.0, 0.82, 0.28)
+    GameTooltip:AddDoubleLine("World / Home Ping", string.format("%.0f / %.0f ms  (±%.1f)", bkt.worldPing, bkt.homePing, bkt.worldJitter), 0.76, 0.82, 0.88, pr, pg, pb)
+    GameTooltip:AddDoubleLine("Net Loss / Instability", string.format("%.1f%%", bkt.lossPct), 0.76, 0.82, 0.88, lr, lg, lb)
+    GameTooltip:AddDoubleLine("Bandwidth (In / Out)", string.format("%.1f / %.1f KB/s", bkt.bwIn, bkt.bwOut), 0.76, 0.82, 0.88, 1, 1, 1)
+
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("CPU & UI Lua", 1.0, 0.82, 0.28)
+    GameTooltip:AddDoubleLine("Addons / App CPU", string.format("%.2f ms / %.1f ms", bkt.addonCpuMs, bkt.appCpuMs), 0.76, 0.82, 0.88, cr, cg, cb)
+    GameTooltip:AddDoubleLine("UI Lua / Alloc Churn", string.format("%.1f MB  (+%.0f KB/s)", bkt.memMB, bkt.gcRateKBs), 0.76, 0.82, 0.88, mr, mg, mb)
+
+    local evStr = Kit.FormatEventFlags(flags or 0)
+    if evStr then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddDoubleLine("Incidents", evStr, 1.0, 0.78, 0.22, 1.0, 0.42, 0.42)
+        local evs = replaySessionRef and replaySessionRef.events or nil
+        if evs and #evs > 0 then
+            local shown = 0
+            for i = #evs, 1, -1 do
+                local ev = evs[i]
+                local et = ev.t or 0
+                if et >= bkt.tStart and et <= bkt.tEnd then
+                    GameTooltip:AddLine(string.format("  [+%s] %s  %s", formatDuration(et), formatIncidentKind(ev.kind), formatSessionEventDetail(ev)), 0.95, 0.78, 0.52, true)
+                    shown = shown + 1
+                    if shown >= 3 then break end
+                end
+            end
+        end
+    end
+end
+
+local function refreshSessionReplay(sess)
+    local Kit = ns.uiKit
+    replaySessionRef = sess
+    for k, btn in pairs(replayMetricButtons) do
+        btn:SetActive(k == replayMetric)
+    end
+
+    local samples = sess and sess.samples or nil
+    local total = samples and #samples or 0
+    if total == 0 then
+        replayChart._lastSeriesCount = 0
+        replayChart.header:SetText("Session Replay (no samples yet)")
+        Kit.UpdateAreaChartFromArrays(replayChart, replayVals, 0, Kit.SCALE_STEPS.fps, Kit.FpsColor, fmtReplaySummary, nil, nil, replayTimeLabels, "")
+        return
+    end
+
+    local colIndex, bgColIndex, steps, colorFn, title, unit, aggMode
+    if replayMetric == "fps" then
+        colIndex, steps, colorFn, title, unit, aggMode = 2, Kit.SCALE_STEPS.fps, Kit.FpsColor, "Session FPS Replay", "fps", "min"
+    elseif replayMetric == "frametime" then
+        colIndex, steps, colorFn, title, unit, aggMode = 4, Kit.SCALE_STEPS.frametime, Kit.FrameTimeColor, "Session Frame Time Peak", "ms", "max"
+    elseif replayMetric == "jitter" then
+        colIndex, steps, colorFn, title, unit, aggMode = 16, Kit.SCALE_STEPS.jitter, Kit.JitterColor, "Session Frame Jitter", "ms", "max"
+    elseif replayMetric == "ping" then
+        colIndex, steps, colorFn, title, unit, aggMode = 6, Kit.SCALE_STEPS.ping, Kit.PingColor, "Session World Ping", "ms", "max"
+    elseif replayMetric == "loss" then
+        colIndex, steps, colorFn, title, unit, aggMode = 10, Kit.SCALE_STEPS.loss, Kit.LossColor, "Session Net Loss", "%", "max"
+    elseif replayMetric == "bandwidth" then
+        colIndex, steps, colorFn, title, unit, aggMode = 8, Kit.SCALE_STEPS.bandwidth, Kit.BwColor, "Session Bandwidth In", "KB/s", "max"
+    elseif replayMetric == "cpu" then
+        colIndex, bgColIndex, steps, colorFn, title, unit, aggMode = 11, 12, Kit.SCALE_STEPS.cpu, Kit.CpuColor, "Session CPU Addons / App", "ms", "max"
+    elseif replayMetric == "churn" then
+        colIndex, steps, colorFn, title, unit, aggMode = 17, Kit.SCALE_STEPS.gcRate, Kit.GcRateColor, "Session Lua Alloc Churn", "KB/s", "max"
+    else
+        colIndex, steps, colorFn, title, unit, aggMode = 13, Kit.SCALE_STEPS.memory, Kit.MemColor, "Session UI Lua Memory", "MB", "max"
+    end
+
+    local outCount = math.min(total, REPLAY_COLS)
+    local useBg = bgColIndex ~= nil
+    local prevTEnd = 0
+    for b = 1, outCount do
+        local s0 = math.floor(((b - 1) * total) / outCount) + 1
+        local s1 = math.max(s0, math.floor((b * total) / outCount))
+        local acc, bgAcc = nil, nil
+        local bkt = replayBuckets[b]
+        if not bkt then
+            bkt = {}
+            replayBuckets[b] = bkt
+        end
+        local fpsMin, fps1Min, frameMax, jitMax = nil, nil, 0, 0
+        local wPingMax, hPingMax, wJitMax, lossMax = 0, 0, 0, 0
+        local bwInMax, bwOutMax, cpuMax, appMax, memMax, gcMax = 0, 0, 0, 0, 0, 0
+        local combatFlag, bgCapFlag, grpMax = 0, 0, 1
+        local lastT = prevTEnd
+
+        for k = s0, s1 do
+            local row = samples[k]
+            if row then
+                local v = row[colIndex] or 0
+                if aggMode == "min" then
+                    if v > 0 and (acc == nil or v < acc) then acc = v end
+                else
+                    if acc == nil or v > acc then acc = v end
+                end
+                if useBg then
+                    local bv = row[bgColIndex] or 0
+                    if bgAcc == nil or bv > bgAcc then bgAcc = bv end
+                end
+
+                local rFps = row[2] or 0
+                if rFps > 0 and (fpsMin == nil or rFps < fpsMin) then fpsMin = rFps end
+                local r1L = row[3] or 0
+                if r1L > 0 and (fps1Min == nil or r1L < fps1Min) then fps1Min = r1L end
+                if (row[4] or 0) > frameMax then frameMax = row[4] or 0 end
+                if (row[5] or 0) > hPingMax then hPingMax = row[5] or 0 end
+                if (row[6] or 0) > wPingMax then wPingMax = row[6] or 0 end
+                if (row[7] or 0) > wJitMax then wJitMax = row[7] or 0 end
+                if (row[8] or 0) > bwInMax then bwInMax = row[8] or 0 end
+                if (row[9] or 0) > bwOutMax then bwOutMax = row[9] or 0 end
+                if (row[10] or 0) > lossMax then lossMax = row[10] or 0 end
+                if (row[11] or 0) > cpuMax then cpuMax = row[11] or 0 end
+                if (row[12] or 0) > appMax then appMax = row[12] or 0 end
+                if (row[13] or 0) > memMax then memMax = row[13] or 0 end
+                if row[14] == 1 then combatFlag = 1 end
+                if (row[15] or 1) > grpMax then grpMax = row[15] or 1 end
+                if (row[16] or 0) > jitMax then jitMax = row[16] or 0 end
+                if (row[17] or 0) > gcMax then gcMax = row[17] or 0 end
+                if row[18] == 1 then bgCapFlag = 1 end
+                lastT = row[1] or lastT
+            end
+        end
+
+        bkt.fps = fpsMin or 0
+        bkt.fps1Low = fps1Min or 0
+        bkt.frameMs = frameMax
+        bkt.frameJitterMs = jitMax
+        bkt.homePing = hPingMax
+        bkt.worldPing = wPingMax
+        bkt.worldJitter = wJitMax
+        bkt.bwIn = bwInMax
+        bkt.bwOut = bwOutMax
+        bkt.lossPct = lossMax
+        bkt.addonCpuMs = cpuMax
+        bkt.appCpuMs = appMax
+        bkt.memMB = memMax
+        bkt.gcRateKBs = gcMax
+        bkt.inCombat = combatFlag
+        bkt.bgCapped = bgCapFlag
+        bkt.groupSize = grpMax
+        bkt.tStart = (b == 1) and 0 or prevTEnd
+        bkt.tEnd = lastT
+        prevTEnd = lastT
+
+        replayVals[b] = acc or 0
+        if useBg then replayBgVals[b] = bgAcc or 0 end
+        replayEvFlags[b] = 0
+        replayTimeLabels[b] = "+" .. formatDuration(lastT)
+    end
+
+    -- Extend final bucket end to session duration so late recorded events map cleanly
+    local dur = math.max(prevTEnd, (sess.endedAt or sess.startedAt or 0) - (sess.startedAt or 0))
+    if outCount > 0 and replayBuckets[outCount] then
+        replayBuckets[outCount].tEnd = dur
+    end
+
+    -- Map recorded session events onto replay bucket event markers
+    local evs = sess.events
+    if evs and #evs > 0 and ns.stats and ns.stats.HasEventFlag then
+        local bIdx = 1
+        for i = 1, #evs do
+            local ev = evs[i]
+            local flag = eventKindToFlag(ev.kind)
+            if flag > 0 then
+                local et = ev.t or 0
+                while bIdx < outCount and replayBuckets[bIdx].tEnd < et do
+                    bIdx = bIdx + 1
+                end
+                if bIdx <= outCount and not ns.stats.HasEventFlag(replayEvFlags[bIdx], flag) then
+                    replayEvFlags[bIdx] = replayEvFlags[bIdx] + flag
+                end
+            end
+        end
+    end
+
+    replayChart._lastSeriesCount = outCount
+    replayChart.ignoreZeroMin = (replayMetric == "fps" or replayMetric == "ping" or replayMetric == "memory")
+    replayChart.header:SetText(title)
+    Kit.UpdateAreaChartFromArrays(
+        replayChart, replayVals, outCount, steps, colorFn, fmtReplaySummary,
+        useBg and replayBgVals or nil, replayEvFlags, replayTimeLabels, unit
+    )
 end
 
 local function refreshSessionDetail()
@@ -735,23 +943,40 @@ local function refreshSessionDetail()
     ))
 
     local s = sess.summary or {}
+    local env = sess.environment or {}
     local n = math.max(1, s.sampleCount or 0)
     local wn = math.max(1, s.worldPingCount or n)
     local avgFps = (s.fpsSum or 0) / n
     local avgWorld = (s.worldPingSum or 0) / wn
+    local avgHome = (s.homePingSum or 0) / n
 
     local topOffender = (sess.topSpikeAddons and sess.topSpikeAddons[1]) or nil
-    local offenderStr = topOffender
-        and string.format("%s (%dx>10, pk %.0fms)", topOffender.name:sub(1, 18), topOffender.over10 or 0, topOffender.peakMs or 0)
-        or "None"
+    local topSessCpu = (sess.topSessionCpuAddons and sess.topSessionCpuAddons[1]) or (sess.topCpuAddons and sess.topCpuAddons[1]) or nil
+    local topMem = (sess.topMemAddons and sess.topMemAddons[1]) or nil
+
+    local topParts = {}
+    if topOffender then
+        table.insert(topParts, string.format("Stut %s (%dx>10, %.0fms)", topOffender.name:sub(1, 12), topOffender.over10 or 0, topOffender.peakMs or 0))
+    else
+        table.insert(topParts, "Stut None")
+    end
+    if topSessCpu then
+        table.insert(topParts, string.format("CPU %s (%.2fms)", topSessCpu.name:sub(1, 12), topSessCpu.sessionMs or topSessCpu.ms or 0))
+    end
+    if topMem and (topMem.kb or 0) > 0 then
+        table.insert(topParts, string.format("Mem %s (%.0fMB)", topMem.name:sub(1, 11), (topMem.kb or 0) / 1024))
+    end
 
     local fgMinStr = s.fgFpsMin and string.format(" (FG %s)", tostring(s.fgFpsMin)) or ""
+    local ipStr = string.format("%s/%s", tostring(s.ipHome or "?"), tostring(s.ipWorld or "?"))
+    local nagleStr = env.disableServerNagle == "1" and "Off" or (env.disableServerNagle == "0" and "On" or "?")
     local lines = {
-        string.format("|cff8fa2b8FPS:|r min %s%s / avg %.1f / max %s   |cff8fa2b81%%L:|r %s", tostring(s.fpsMin or "-"), fgMinStr, avgFps, tostring(s.fpsMax or "-"), tostring(s.fps1LowMin or "-")),
-        string.format("|cff8fa2b8Frame:|r pk %s ms / jit ±%s ms   |cff8fa2b8Frz/Stut:|r %d / %d", tostring(s.frameMsMax or 0), tostring(s.frameJitterMaxMs or 0), s.freezeCount or 0, s.stutterCount or 0),
-        string.format("|cff8fa2b8Net:|r ping %s/%.0f/%s ms  |cff8fa2b8Loss:|r %s%%  |cff8fa2b8Spk/Stall:|r %d/%d", tostring(s.worldPingMin or "-"), avgWorld, tostring(s.worldPingMax or "-"), tostring(s.lossMaxPct or 0), s.pingSpikeCount or 0, s.bwStallTicks or 0),
+        string.format("|cff8fa2b8FPS:|r min %s%s / avg %.1f / max %s   |cff8fa2b81%%L:|r %s   |cff8fa2b8Samples:|r %d", tostring(s.fpsMin or "-"), fgMinStr, avgFps, tostring(s.fpsMax or "-"), tostring(s.fps1LowMin or "-"), sess.samples and #sess.samples or 0),
+        string.format("|cff8fa2b8Frame:|r pk %s ms / jit ±%s ms   |cff8fa2b8Frz/Stut:|r %d / %d   |cff8fa2b8Addon Spk:|r %d", tostring(s.frameMsMax or 0), tostring(s.frameJitterMaxMs or 0), s.freezeCount or 0, s.stutterCount or 0, s.addonSpikeCount or 0),
+        string.format("|cff8fa2b8Ping:|r W %s/%.0f/%s ms (H %.0f, ±%s)   |cff8fa2b8Loss:|r %s%%   |cff8fa2b8Spk/Stall:|r %d/%d", tostring(s.worldPingMin or "-"), avgWorld, tostring(s.worldPingMax or "-"), avgHome, tostring(s.jitterMax or 0), tostring(s.lossMaxPct or 0), s.pingSpikeCount or 0, s.bwStallTicks or 0),
+        string.format("|cff8fa2b8BW/Net:|r pk %.1f in / %.1f out KB/s [%s]   |cff8fa2b8Env:|r %s %s  Nagle %s SQW %s", s.bwInMax or 0, s.bwOutMax or 0, ipStr, tostring(env.gxApi or "?"), tostring(env.physicalRes or "?"), nagleStr, tostring(env.spellQueueWindow or "?")),
         string.format("|cff8fa2b8CPU/Lua:|r add %s / app %s ms   |cff8fa2b8Lua:|r %s (+%sK/s, %d GC)", tostring(s.addonCpuMaxMs or 0), tostring(s.appCpuMaxMs or 0), Kit.FormatMemory(s.memMaxKB or 0), tostring(s.gcRateMaxKBs or 0), s.gcSweepCount or 0),
-        string.format("|cff8fa2b8Top Stutter Addon:|r %s   |cff8fa2b8Samples:|r %d", offenderStr, sess.samples and #sess.samples or 0),
+        "|cff8fa2b8Top:|r " .. table.concat(topParts, "  |  "),
     }
     sessionSummaryText:SetText(table.concat(lines, "\n"))
 
@@ -762,7 +987,7 @@ local function refreshSessionDetail()
         sessionEventsText:SetText("|cff6c7a8cNo freezes, stutters, ping spikes, GC sweeps, or addon spikes recorded.|r")
     else
         local evLines = {}
-        local startIdx = math.max(1, #evs - 8)
+        local startIdx = math.max(1, #evs - 11)
         for i = #evs, startIdx, -1 do
             local ev = evs[i]
             table.insert(evLines, string.format("|cff6b7d94[+%s]|r %s  %s", formatDuration(ev.t), formatIncidentKind(ev.kind), formatSessionEventDetail(ev)))
@@ -780,7 +1005,7 @@ local function refreshSessions()
         selectedSessionIdx = count > 0 and count or nil
     end
 
-    for slot = 1, 14 do
+    for slot = 1, SESSION_LIST_SLOTS do
         local btn = sessionButtons[slot]
         local idx = count - (slot - 1)
         local sess = idx >= 1 and sessions[idx] or nil
@@ -1040,12 +1265,12 @@ local function buildDashboard()
             rx = rx + rs.w + 4
         end
 
-        -- 3x3 Synchronized Interactive Chart Grid
+        -- 2-Column Synchronized Interactive Chart Grid (9 wider charts + Incident Feed in slot 10)
         diagSyncGroup = Kit.CreateCrosshairGroup(onDiagSyncTooltip)
-        local colGap = 10
-        local rowGap = 9
-        local chartW = math.floor((innerW - colGap * 2) / 3)
-        local chartPlotH = 66
+        local colGap = 12
+        local rowGap = 6
+        local chartW = math.floor((innerW - colGap) / 2)
+        local chartPlotH = 64
         local chartTotalH = 14 + chartPlotH + 2
         local gridSpecs = {
             { title = "FPS",          dual = false, ignoreZero = true  },
@@ -1059,8 +1284,8 @@ local function buildDashboard()
             { title = "Lua Churn",    dual = false, ignoreZero = false },
         }
         for i, spec in ipairs(gridSpecs) do
-            local rowIdx = math.floor((i - 1) / 3)
-            local colIdx = (i - 1) % 3
+            local rowIdx = math.floor((i - 1) / 2)
+            local colIdx = (i - 1) % 2
             local chart = Kit.CreateAreaChart(p, chartW, chartPlotH, spec.title, DIAG_COLS, spec.dual, { axisW = 30 })
             chart.ignoreZeroMin = spec.ignoreZero
             chart:SetPoint("TOPLEFT", p, "TOPLEFT", colIdx * (chartW + colGap), -84 - rowIdx * (chartTotalH + rowGap))
@@ -1068,16 +1293,31 @@ local function buildDashboard()
             diagCharts[i] = chart
         end
 
-        -- Live Incident Feed card (3 most recent events)
-        local incBox = createSectionCard(p, innerW, 66, "Recent Problems & Events (Current Session)")
-        incBox:SetPoint("TOPLEFT", p, "TOPLEFT", 0, -356)
+        -- Live Incident Feed card in Row 5 Right (balances the 2x5 grid beside Lua Churn) + Clear Alerts button
+        local incBox = createSectionCard(p, chartW, chartTotalH, "Recent Problems & Events (5m Auto-Clear)")
+        incBox:SetPoint("TOPLEFT", p, "TOPLEFT", chartW + colGap, -84 - 4 * (chartTotalH + rowGap))
+
+        clearIncBtn = Kit.CreateButton(incBox, 46, 15, "Clear", function()
+            if ns.stats and ns.stats.ClearAlerts then
+                ns.stats.ClearAlerts()
+            end
+            refreshDiagnostics()
+            if ns.ui and ns.ui.Refresh then
+                ns.ui.Refresh(ns.stats.current)
+            end
+        end, "Clear recent incidents and dismiss active health alerts (keeps live charts & saved sessions)")
+        clearIncBtn:SetPoint("TOPRIGHT", incBox, "TOPRIGHT", -6, -4)
+        Kit.SetFontSize(clearIncBtn.label, 8.5, "")
+        clearIncBtn:Hide()
 
         incidentText = incBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        incidentText:SetPoint("TOPLEFT", incBox, "TOPLEFT", 10, -21)
-        incidentText:SetWidth(innerW - 20)
+        incidentText:SetPoint("TOPLEFT", incBox, "TOPLEFT", 8, -21)
+        incidentText:SetWidth(chartW - 16)
+        incidentText:SetHeight(chartTotalH - 25)
         incidentText:SetJustifyH("LEFT")
-        incidentText:SetSpacing(3)
-        Kit.SetFontSize(incidentText, 9.5, "")
+        incidentText:SetJustifyV("TOP")
+        incidentText:SetSpacing(2.5)
+        Kit.SetFontSize(incidentText, 8.8, "")
 
         -- Compact System Footer strip
         envFooterFrame = CreateFrame("Frame", nil, p, template)
@@ -1117,7 +1357,7 @@ local function buildDashboard()
         local p = tabPanels.addons
         local colW = math.floor((innerW - 10) / 2)
 
-        local cpuCard = createSectionCard(p, colW, 414, "Top 10 Addons by CPU (Hover for Spikes)")
+        local cpuCard = createSectionCard(p, colW, 500, "Top 10 Addons by CPU (Hover for Spikes)")
         cpuCard:SetPoint("TOPLEFT", p, "TOPLEFT", 0, 0)
 
         local sortSpecs = {
@@ -1139,12 +1379,12 @@ local function buildDashboard()
             cpuSortButtons[modeKey] = btn
         end
 
-        local memCard = createSectionCard(p, colW, 414, "Top 10 Addons by Memory")
+        local memCard = createSectionCard(p, colW, 500, "Top 10 Addons by Memory")
         memCard:SetPoint("TOPLEFT", cpuCard, "TOPRIGHT", 10, 0)
 
         for i = 1, 10 do
             local cb = createDetailsBar(cpuCard, colW - 14, Kit.COLORS.good)
-            cb:SetPoint("TOPLEFT", cpuCard, "TOPLEFT", 7, -50 - (i - 1) * 35)
+            cb:SetPoint("TOPLEFT", cpuCard, "TOPLEFT", 7, -50 - (i - 1) * 43)
             cb:EnableMouse(true)
             cb:SetScript("OnEnter", function(self)
                 local it = self.item
@@ -1172,7 +1412,7 @@ local function buildDashboard()
             cpuBars[i] = cb
 
             local mb = createDetailsBar(memCard, colW - 14, Kit.COLORS.accent)
-            mb:SetPoint("TOPLEFT", memCard, "TOPLEFT", 7, -30 - (i - 1) * 37)
+            mb:SetPoint("TOPLEFT", memCard, "TOPLEFT", 7, -30 - (i - 1) * 45)
             memBars[i] = mb
         end
 
@@ -1191,10 +1431,10 @@ local function buildDashboard()
         local listW = 240
         local detailW = innerW - listW - 10
 
-        local listBox = createSectionCard(p, listW, 414, "Saved Sessions (Newest First)")
+        local listBox = createSectionCard(p, listW, 500, "Saved Sessions (Newest First)")
         listBox:SetPoint("TOPLEFT", p, "TOPLEFT", 0, 0)
 
-        for i = 1, 14 do
+        for i = 1, SESSION_LIST_SLOTS do
             local btn = Kit.CreateButton(listBox, listW - 12, 22, "", function(self)
                 selectedSessionIdx = self.sessionIdx
                 refreshSessions()
@@ -1210,7 +1450,7 @@ local function buildDashboard()
             sessionButtons[i] = btn
         end
 
-        local detailBox = createSectionCard(p, detailW, 414, nil)
+        local detailBox = createSectionCard(p, detailW, 500, nil)
         detailBox:SetPoint("TOPLEFT", listBox, "TOPRIGHT", 10, 0)
 
         sessionDetailTitle = detailBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -1221,21 +1461,25 @@ local function buildDashboard()
         Kit.SetFontSize(sessionDetailTitle, 10.5, "")
 
         sessionSummaryText = detailBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        sessionSummaryText:SetPoint("TOPLEFT", sessionDetailTitle, "BOTTOMLEFT", 0, -6)
+        sessionSummaryText:SetPoint("TOPLEFT", sessionDetailTitle, "BOTTOMLEFT", 0, -5)
         sessionSummaryText:SetWidth(detailW - 20)
         sessionSummaryText:SetJustifyH("LEFT")
-        sessionSummaryText:SetSpacing(3.5)
-        Kit.SetFontSize(sessionSummaryText, 9.5, "")
+        sessionSummaryText:SetSpacing(2.8)
+        Kit.SetFontSize(sessionSummaryText, 9.0, "")
 
-        -- Replay metric pills
+        -- All 9 replay metric pills (matching the 9 Diagnostics timelines)
         local rSpecs = {
             { key = "fps",       label = "FPS" },
             { key = "frametime", label = "Frame" },
+            { key = "jitter",    label = "Jitter" },
             { key = "ping",      label = "Ping" },
+            { key = "loss",      label = "Loss" },
+            { key = "bandwidth", label = "BW" },
             { key = "cpu",       label = "CPU" },
             { key = "memory",    label = "Lua" },
+            { key = "churn",     label = "Churn" },
         }
-        local rGap = 4
+        local rGap = 3
         local rBtnW = math.floor((detailW - 20 - rGap * (#rSpecs - 1)) / #rSpecs)
         for idx, rs in ipairs(rSpecs) do
             local rk = rs.key
@@ -1243,22 +1487,22 @@ local function buildDashboard()
                 replayMetric = rk
                 refreshSessionDetail()
             end)
-            btn:SetPoint("TOPLEFT", detailBox, "TOPLEFT", 10 + (idx - 1) * (rBtnW + rGap), -106)
-            Kit.SetFontSize(btn.label, 9, "")
+            btn:SetPoint("TOPLEFT", detailBox, "TOPLEFT", 10 + (idx - 1) * (rBtnW + rGap), -114)
+            Kit.SetFontSize(btn.label, 8.8, "")
             replayMetricButtons[rk] = btn
         end
 
-        replayChart = Kit.CreateAreaChart(detailBox, detailW - 20, 88, "Session FPS Replay", REPLAY_COLS, true, {
+        replayChart = Kit.CreateAreaChart(detailBox, detailW - 20, 114, "Session FPS Replay", REPLAY_COLS, true, {
             axisW = 30,
             customTooltipFn = onReplayTooltip,
         })
-        replayChart:SetPoint("TOPLEFT", detailBox, "TOPLEFT", 10, -128)
+        replayChart:SetPoint("TOPLEFT", detailBox, "TOPLEFT", 10, -136)
 
         local evTitle = detailBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        evTitle:SetPoint("TOPLEFT", detailBox, "TOPLEFT", 10, -240)
+        evTitle:SetPoint("TOPLEFT", detailBox, "TOPLEFT", 10, -274)
         evTitle:SetTextColor(Kit.COLORS.accent[1], Kit.COLORS.accent[2], Kit.COLORS.accent[3])
         Kit.SetFontSize(evTitle, 9.5, "")
-        evTitle:SetText("Recorded Incidents & Events")
+        evTitle:SetText("Recorded Incidents & Events  |cff607286(hover chart for full snapshot)|r")
 
         sessionEventsText = detailBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         sessionEventsText:SetPoint("TOPLEFT", evTitle, "BOTTOMLEFT", 0, -5)
@@ -1305,7 +1549,7 @@ local function buildDashboard()
         local leftW = 340
         local rightW = innerW - leftW - 10
 
-        local cfgBox = createSectionCard(p, leftW, 442, "HUD & Recording Settings")
+        local cfgBox = createSectionCard(p, leftW, 528, "HUD & Recording Settings")
         cfgBox:SetPoint("TOPLEFT", p, "TOPLEFT", 0, 0)
 
         local function addToggleRow(idx, label, getter, setter)
@@ -1444,13 +1688,13 @@ local function buildDashboard()
         resetBtn:SetPoint("BOTTOMLEFT", cfgBox, "BOTTOMLEFT", 12, 10)
 
         -- Right column: Live API Audit & Self-Diagnostics
-        local apiBox = createSectionCard(p, rightW, 442, "API Audit & Self-Diagnostics")
+        local apiBox = createSectionCard(p, rightW, 528, "API Audit & Self-Diagnostics")
         apiBox:SetPoint("TOPLEFT", cfgBox, "TOPRIGHT", 10, 0)
 
         auditText = apiBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         auditText:SetPoint("TOPLEFT", apiBox, "TOPLEFT", 12, -26)
         auditText:SetWidth(rightW - 24)
-        auditText:SetHeight(344)
+        auditText:SetHeight(430)
         auditText:SetJustifyH("LEFT")
         auditText:SetJustifyV("TOP")
         auditText:SetSpacing(5)
