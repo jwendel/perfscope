@@ -8,6 +8,12 @@ A lightweight network, latency, packet-loss estimation, FPS, frame-time, freeze,
 
 Inspired by [NetStats](https://www.curseforge.com/wow/addons/netstats), expanded with scaled live graphs, full `C_AddOnProfiler` telemetry, top-addon CPU/memory breakdowns, hardware/network CVar capture, and automatic SavedVariables session recording.
 
+## Screenshots
+
+| Full HUD (All 7 Graphs) | Translucent HUD | Detailed Hover Tooltip |
+| --- | --- | --- |
+| ![Full HUD](assets/screenshot-hud-full.jpg) | ![Translucent HUD](assets/screenshot-hud-translucent.jpg) | ![Hover Tooltip](assets/screenshot-hud-tooltip.jpg) |
+
 ## Tracked Metrics & Live Graphs
 
 | Metric | Source API | Notes |
