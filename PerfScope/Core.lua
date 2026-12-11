@@ -3,6 +3,7 @@ local addonName, ns = ...
 ns.name = addonName
 ns.version = "0.3.0"
 ns.prefix = "PerfScope"
+ns.iconPath = "Interface\\AddOns\\PerfScope\\Media\\Icon"
 
 local getAddOnMetadata = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
 if getAddOnMetadata then

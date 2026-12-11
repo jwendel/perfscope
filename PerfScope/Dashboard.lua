@@ -382,13 +382,13 @@ local function buildDashboard()
     hLine:SetHeight(1)
     hLine:SetColorTexture(unpack(Kit.COLORS.hairline))
 
-    local pip = hdr:CreateTexture(nil, "ARTWORK")
-    pip:SetPoint("LEFT", hdr, "LEFT", 10, 0)
-    pip:SetSize(3, 14)
-    pip:SetColorTexture(unpack(Kit.COLORS.accent))
+    local brandIcon = hdr:CreateTexture(nil, "ARTWORK")
+    brandIcon:SetPoint("LEFT", hdr, "LEFT", 8, 0)
+    brandIcon:SetSize(18, 18)
+    brandIcon:SetTexture(ns.iconPath)
 
     local title = hdr:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    title:SetPoint("LEFT", pip, "RIGHT", 7, 0)
+    title:SetPoint("LEFT", brandIcon, "RIGHT", 7, 0)
     title:SetTextColor(Kit.COLORS.text[1], Kit.COLORS.text[2], Kit.COLORS.text[3])
     title:SetText("PerfScope Analytics Dashboard")
 

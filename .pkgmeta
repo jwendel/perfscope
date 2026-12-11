@@ -4,6 +4,7 @@ move-folders:
   PerfScope/PerfScope: PerfScope
 
 ignore:
+  - assets
   - README.md
   - scripts
   - .gitignore

@@ -778,12 +778,17 @@ local function registerBlizzardSettings()
     local panel = CreateFrame("Frame", "PerfScopeBlizzOptionsPanel")
     panel.name = "PerfScope"
 
+    local panelIcon = panel:CreateTexture(nil, "ARTWORK")
+    panelIcon:SetPoint("TOPLEFT", 16, -14)
+    panelIcon:SetSize(28, 28)
+    panelIcon:SetTexture(ns.iconPath)
+
     local heading = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    heading:SetPoint("TOPLEFT", 16, -16)
+    heading:SetPoint("LEFT", panelIcon, "RIGHT", 10, 0)
     heading:SetText("PerfScope  v" .. ns.version)
 
     local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    desc:SetPoint("TOPLEFT", heading, "BOTTOMLEFT", 0, -6)
+    desc:SetPoint("TOPLEFT", panelIcon, "BOTTOMLEFT", 0, -10)
     desc:SetTextColor(0.75, 0.80, 0.88)
     desc:SetText("Real-time network, FPS, frame-time, freeze, and addon profiler HUD for WoW Forever.")
 
@@ -857,13 +862,13 @@ local function buildUI()
     hLine:SetHeight(1)
     hLine:SetColorTexture(unpack(Kit.COLORS.hairline))
 
-    local brandPip = headerBar:CreateTexture(nil, "ARTWORK")
-    brandPip:SetPoint("LEFT", headerBar, "LEFT", 7, 0)
-    brandPip:SetSize(3, 12)
-    brandPip:SetColorTexture(unpack(Kit.COLORS.accent))
+    local brandIcon = headerBar:CreateTexture(nil, "ARTWORK")
+    brandIcon:SetPoint("LEFT", headerBar, "LEFT", 6, 0)
+    brandIcon:SetSize(16, 16)
+    brandIcon:SetTexture(ns.iconPath)
 
     local title = headerBar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    title:SetPoint("LEFT", brandPip, "RIGHT", 6, 0)
+    title:SetPoint("LEFT", brandIcon, "RIGHT", 6, 0)
     title:SetTextColor(Kit.COLORS.text[1], Kit.COLORS.text[2], Kit.COLORS.text[3])
     Kit.SetFontSize(title, 11, "")
     title:SetText("PerfScope")

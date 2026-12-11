@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" alt="PerfScope Logo" width="160" />
+</p>
+
 # PerfScope
 
 A lightweight network, latency, packet-loss estimation, FPS, frame-time, freeze, and profiler HUD + session recorder addon for **World of Warcraft: Forever** (`_forever_`, Interface `16001`).
