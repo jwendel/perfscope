@@ -1,8 +1,8 @@
 local addonName, ns = ...
 
--- Session recorder that persists compact performance/network snapshots and
--- discrete anomaly events (freezes, ping spikes, probe timeouts, zone changes)
--- into IPStatsDB.sessions so stats can be inspected or exported after play.
+-- Session recorder that persists hardware/client metadata, compact snapshots,
+-- all dynamic C_AddOnProfiler metrics, top CPU/Memory addons, and discrete
+-- anomaly events into IPStatsDB.sessions.
 
 local Recorder = {}
 ns.recorder = Recorder
@@ -22,6 +22,24 @@ local function round1(n)
         return nil
     end
     return math.floor(n * 10 + 0.5) / 10
+end
+
+local function round2(n)
+    if type(n) ~= "number" then
+        return nil
+    end
+    return math.floor(n * 100 + 0.5) / 100
+end
+
+local function shallowCopy(tbl)
+    if type(tbl) ~= "table" then
+        return nil
+    end
+    local out = {}
+    for k, v in pairs(tbl) do
+        out[k] = v
+    end
+    return out
 end
 
 local function pruneOldSessions()
@@ -58,6 +76,20 @@ function Recorder.GetActiveSession()
     return activeSession
 end
 
+local function flushProfilerSnapshot()
+    if not activeSession or not ns.stats then
+        return
+    end
+    local cur = ns.stats.current
+    activeSession.profilerFinal = {
+        overall = shallowCopy(cur.profilerOverall),
+        app = shallowCopy(cur.profilerApp),
+        selfAddon = shallowCopy(cur.profilerSelf),
+    }
+    activeSession.topCpuAddons = cur.topCpuAddons
+    activeSession.topMemAddons = cur.topMemAddons
+end
+
 function Recorder.StartSession()
     if not ns.db then
         return
@@ -66,7 +98,7 @@ function Recorder.StartSession()
 
     local now = time()
     local zone, subZone, instanceType = getZoneInfo()
-    local buildVersion, buildNumber, _, interfaceVersion = GetBuildInfo()
+    local env = ns.stats and ns.stats.CaptureEnvironment() or {}
     local charName = UnitName("player") or "Unknown"
     local realmName = GetRealmName() or "Unknown"
 
@@ -75,17 +107,24 @@ function Recorder.StartSession()
         endedAt = now,
         character = charName,
         realm = realmName,
-        clientVersion = buildVersion,
-        buildNumber = buildNumber,
-        interfaceVersion = interfaceVersion,
         startZone = zone,
         startSubZone = subZone,
         instanceType = instanceType,
+        environment = shallowCopy(env),
+        sampleSchema = {
+            "offsetSec", "fps", "fps1Low", "maxFrameMs",
+            "homePing", "worldPing", "worldJitter",
+            "bwIn", "bwOut", "lossPct",
+            "addonCpuMs", "appCpuMs", "memMB",
+            "inCombat", "groupSize",
+        },
         summary = {
             sampleCount = 0,
             fpsMin = nil,
             fpsMax = nil,
             fpsSum = 0,
+            fps1LowMin = nil,
+            frameMsMax = 0,
             worldPingMin = nil,
             worldPingMax = nil,
             worldPingSum = 0,
@@ -94,12 +133,15 @@ function Recorder.StartSession()
             bwInMax = 0,
             bwOutMax = 0,
             memMaxKB = 0,
+            addonCpuMaxMs = 0,
+            appCpuMaxMs = 0,
             freezeCount = 0,
             stutterCount = 0,
             pingSpikeCount = 0,
-            probeSent = 0,
-            probeLost = 0,
-            probeLossMaxPct = 0,
+            bwStallTicks = 0,
+            lossMaxPct = 0,
+            ipHome = nil,
+            ipWorld = nil,
         },
         samples = {},
         events = {},
@@ -113,6 +155,7 @@ end
 
 function Recorder.StopSession()
     if activeSession then
+        flushProfilerSnapshot()
         activeSession.endedAt = time()
         activeSession = nil
     end
@@ -150,68 +193,65 @@ local function onStatsUpdated(cur)
 
     s.sampleCount = s.sampleCount + 1
     s.fpsSum = s.fpsSum + cur.fps
-    if s.fpsMin == nil or cur.fps < s.fpsMin then
-        s.fpsMin = round1(cur.fps)
+    if s.fpsMin == nil or cur.fps < s.fpsMin then s.fpsMin = round1(cur.fps) end
+    if s.fpsMax == nil or cur.fps > s.fpsMax then s.fpsMax = round1(cur.fps) end
+    if cur.fps1Low > 0 and (s.fps1LowMin == nil or cur.fps1Low < s.fps1LowMin) then
+        s.fps1LowMin = round1(cur.fps1Low)
     end
-    if s.fpsMax == nil or cur.fps > s.fpsMax then
-        s.fpsMax = round1(cur.fps)
+    if cur.maxFrameMs > s.frameMsMax then
+        s.frameMsMax = round1(cur.maxFrameMs)
     end
 
     if cur.worldPing > 0 then
         s.worldPingSum = s.worldPingSum + cur.worldPing
-        if s.worldPingMin == nil or cur.worldPing < s.worldPingMin then
-            s.worldPingMin = cur.worldPing
-        end
-        if s.worldPingMax == nil or cur.worldPing > s.worldPingMax then
-            s.worldPingMax = cur.worldPing
-        end
+        if s.worldPingMin == nil or cur.worldPing < s.worldPingMin then s.worldPingMin = cur.worldPing end
+        if s.worldPingMax == nil or cur.worldPing > s.worldPingMax then s.worldPingMax = cur.worldPing end
     end
 
     s.homePingSum = s.homePingSum + cur.homePing
-    if cur.worldJitter > s.jitterMax then
-        s.jitterMax = round1(cur.worldJitter)
+    if cur.worldJitter > s.jitterMax then s.jitterMax = round1(cur.worldJitter) end
+    if cur.bwIn > s.bwInMax then s.bwInMax = round1(cur.bwIn) end
+    if cur.bwOut > s.bwOutMax then s.bwOutMax = round1(cur.bwOut) end
+
+    local memKB = cur.addonMemKB > 0 and cur.addonMemKB or cur.luaMemKB
+    if memKB > s.memMaxKB then s.memMaxKB = math.floor(memKB) end
+    if cur.overallCpuMs and cur.overallCpuMs > s.addonCpuMaxMs then
+        s.addonCpuMaxMs = round2(cur.overallCpuMs)
     end
-    if cur.bwIn > s.bwInMax then
-        s.bwInMax = round1(cur.bwIn)
-    end
-    if cur.bwOut > s.bwOutMax then
-        s.bwOutMax = round1(cur.bwOut)
-    end
-    if cur.luaMemKB > s.memMaxKB then
-        s.memMaxKB = math.floor(cur.luaMemKB)
+    if cur.appCpuMs and cur.appCpuMs > s.appCpuMaxMs then
+        s.appCpuMaxMs = round2(cur.appCpuMs)
     end
 
     s.freezeCount = cur.freezeCount
     s.stutterCount = cur.stutterCount
     s.pingSpikeCount = cur.pingSpikeCount
+    s.bwStallTicks = cur.bwStallTicks
+    s.ipHome = cur.homeIpType
+    s.ipWorld = cur.worldIpType
 
-    local lossPct = 0
-    local probeRtt = nil
-    if probeState then
-        s.probeSent = probeState.sent
-        s.probeLost = probeState.lost
-        lossPct = round1(probeState.lossPct) or 0
-        if lossPct > s.probeLossMaxPct then
-            s.probeLossMaxPct = lossPct
-        end
-        probeRtt = round1(probeState.lastRttMs)
+    local lossPct = probeState and round1(probeState.lossPct) or 0
+    if lossPct > s.lossMaxPct then
+        s.lossMaxPct = lossPct
     end
 
     local maxSamples = ns.db.recorder.maxSamplesPerSession or 720
     if #activeSession.samples < maxSamples then
-        -- Compact positional tuple to keep SavedVariables lean:
-        -- { offsetSec, fps, maxFrameMs, homePing, worldPing, bwIn, bwOut, lossPct, probeRtt, overallCpuMs }
         table.insert(activeSession.samples, {
             time() - activeSession.startedAt,
             round1(cur.fps),
+            round1(cur.fps1Low),
             round1(cur.maxFrameMs),
             cur.homePing,
             cur.worldPing,
+            round1(cur.worldJitter),
             round1(cur.bwIn),
             round1(cur.bwOut),
             lossPct,
-            probeRtt,
-            round1(cur.overallCpuMs),
+            round2(cur.overallCpuMs),
+            round2(cur.appCpuMs),
+            round1(memKB / 1024),
+            cur.inCombat and 1 or 0,
+            cur.groupSize,
         })
     end
 
@@ -221,15 +261,11 @@ end
 ns.RegisterCallback("STATS_UPDATED", onStatsUpdated)
 
 ns.RegisterCallback("FREEZE_DETECTED", function(frameMs)
-    recordEvent("freeze", { ms = round1(frameMs) })
+    recordEvent("freeze", { ms = round1(frameMs), inCombat = ns.stats.current.inCombat and 1 or 0 })
 end)
 
 ns.RegisterCallback("PING_SPIKE", function(newPing, oldPing)
     recordEvent("ping_spike", { worldPing = newPing, prevPing = oldPing })
-end)
-
-ns.RegisterCallback("PROBE_TIMEOUT", function(probeSeq, lossPct)
-    recordEvent("probe_timeout", { seq = probeSeq, lossPct = round1(lossPct) })
 end)
 
 ns.RegisterWoWEvent("ZONE_CHANGED_NEW_AREA", function()
@@ -245,6 +281,7 @@ end)
 
 ns.RegisterCallback("PLAYER_LEAVING", function()
     if activeSession then
+        flushProfilerSnapshot()
         activeSession.endedAt = time()
     end
 end)

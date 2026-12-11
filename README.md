@@ -1,33 +1,29 @@
 # IPStats
 
-A lightweight network, latency, packet-loss estimation, FPS, freeze, and profiler HUD + session recorder addon for **World of Warcraft: Forever** (`_forever_`, Interface `16001`).
+A lightweight network, latency, packet-loss estimation, FPS, frame-time, freeze, and profiler HUD + session recorder addon for **World of Warcraft: Forever** (`_forever_`, Interface `16001`).
 
-Inspired by [NetStats](https://www.curseforge.com/wow/addons/netstats), expanded with modern WoW Forever API telemetry and automatic SavedVariables session recording.
+Inspired by [NetStats](https://www.curseforge.com/wow/addons/netstats), expanded with scaled live graphs, full `C_AddOnProfiler` telemetry, top-addon CPU/memory breakdowns, hardware/network CVar capture, and automatic SavedVariables session recording.
 
-## Tracked Metrics
+## Tracked Metrics & Live Graphs
 
 | Metric | Source API | Notes |
 | --- | --- | --- |
-| **FPS & Frame Time** | `GetFramerate()`, `OnUpdate` delta | Live FPS, current/peak frame time (ms), and live sparkline |
-| **Freezes & Stutters** | `OnUpdate` frame delta | Counts stutters (≥100 ms) and freezes (≥250 ms), ignoring loading screens |
-| **Home & World Ping + Jitter** | `GetNetStats()` | Home/world latency (ms), rolling jitter EMA, spike counter, and live sparkline |
-| **Packet Loss & Loopback RTT** | `C_ChatInfo.SendAddonMessage` self-whisper | WoW exposes no native `GetPacketLoss()` API; IPStats sends a low-rate (3s) self-whisper probe to estimate rolling drop % and RTT, safely skipping `AddOnMessageLockdown` / throttles |
-| **Bandwidth & IP Protocol** | `GetNetStats()`, `GetNetIpTypes()` | Download/upload KB/s, IPv4/IPv6 detection, passive bandwidth-stall counter |
-| **Streaming / Background DL** | `GetAvailableBandwidth()`, `GetDownloadedPercentage()`, `GetBackgroundLoadingStatus()` | Shown in tooltip when active/available |
-| **Addon & Lua Memory** | `collectgarbage("count")`, `UpdateAddOnMemoryUsage()` | Low-overhead Lua heap + periodic addon memory scan |
-| **Addon & App CPU** | `C_AddOnProfiler` | Overall addons CPU, application CPU, peak ms, and >5ms/>10ms frame spikes (when enabled) |
-| **Session Recording** | `SavedVariables: IPStatsDB` | Persists rolling session summaries, downsampled snapshots, and anomaly events (`freeze`, `ping_spike`, `probe_timeout`, `zone_change`) |
+| **FPS & 1% Low FPS** | `GetFramerate()`, `OnUpdate` 240-frame ring | Live FPS, 1% low FPS, and scaled history graph |
+| **Frame Time, Freezes & Stutters** | `OnUpdate` delta | Avg / p99 / peak frame time (ms), stutters (≥100 ms), freezes (≥250 ms), scaled frame-time graph |
+| **Home & World Ping + Jitter** | `GetNetStats()` | Home/world ping, rolling baseline, EMA jitter, spike count, scaled world-ping graph |
+| **Net Loss / Health** | `GetNetStats()` + passive 60s anomaly estimator | Uses native 5th return if exposed; otherwise estimates loss/instability from socket stalls, severe spikes, and world/home divergence (modern WoW servers block self-whisper loopback) |
+| **Bandwidth & IP Protocol** | `GetNetStats()`, `GetNetIpTypes()` | Download/upload KB/s, IPv4/IPv6 detection, scaled bandwidth-in graph |
+| **Streaming / Background DL** | `GetAvailableBandwidth()`, `GetDownloadedPercentage()`, `GetBackgroundLoadingStatus()`, `GetFileStreamingStatus()` | Captured & displayed in tooltip when active |
+| **Addon & Lua Memory** | `collectgarbage("count")`, `UpdateAddOnMemoryUsage()` | Total addon & Lua heap, Top 5 memory addons, optional scaled memory graph |
+| **Addon & App CPU** | `C_AddOnProfiler` (dynamic `Enum.AddOnProfilerMetric`) | Captures every available metric for overall addons, game app, IPStats, and Top 5 CPU addons + dual-layer scaled CPU graph |
+| **Environment & Context** | `GetBuildInfo()`, `GetPhysicalScreenSize()`, `C_VideoOptions`, `GetCVar`, `GetInstanceInfo()`, `C_Map` | Captures `gxApi`, GPU adapter, resolution, `disableServerNagle`, `useIPv6`, combat state, group size, and zone |
+| **Session Recording & API Audit** | `SavedVariables: IPStatsDB` | Persists session summaries, 5s snapshots, anomaly events, final profiler tables, and a live client API audit |
 
 ## Installation (WoW Forever)
-
-Symlink or copy the `IPStats/` folder into your WoW Forever AddOns directory:
 
 ```bash
 ./scripts/link-addon.sh "/path/to/World of Warcraft/_forever_/Interface/AddOns"
 ```
-
-Or copy it manually to:
-`.../World of Warcraft/_forever_/Interface/AddOns/IPStats`
 
 ## Slash Commands
 
@@ -37,13 +33,13 @@ Use `/ipstats` (or `/ips`):
 - `/ipstats lock | unlock` — Lock or unlock window dragging
 - `/ipstats scale <0.6-2.0>` — Scale the HUD
 - `/ipstats hide <metric>` / `/ipstats showmetric <metric>` — Toggle `fps`, `ping`, `packetloss`, `bandwidth`, `freezes`, `memory`, `cpu`
-- `/ipstats hidegraph <fps|ping>` / `/ipstats showgraph <fps|ping>` — Toggle live sparklines
-- `/ipstats probe on | off | reset` — Control loopback packet-loss probing
+- `/ipstats hidegraph <graph>` / `/ipstats showgraph <graph>` — Toggle `fps`, `ping`, `frametime`, `bandwidth`, `cpu`, `memory`
+- `/ipstats probe test | reset` — Run a 3-packet self-whisper loopback diagnostic or reset loss counters
 - `/ipstats record start | stop | status | clear` — Manage SavedVariables session recording
-- `/ipstats stats` — Print a one-line snapshot to chat
+- `/ipstats stats | top | api` — Print live snapshot, top CPU/memory addons, or live client API audit
 - `/ipstats reset` — Reset HUD position & settings (keeps saved sessions)
 
 ## Recorded Data Location
 
-Recorded sessions are written by WoW on logout / `/reload` to:
+Written by WoW on logout or `/reload`:
 `.../World of Warcraft/_forever_/WTF/Account/<ACCOUNT>/SavedVariables/IPStats.lua`

@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: IPStats
-## Notes: Real-time network, latency, packet-loss estimation, FPS, freeze, and profiler monitor with session recording for WoW Forever.
+## Notes: Real-time network, latency, packet-loss estimation, FPS, frame-time, freeze, and profiler monitor with scaled graphs and session recording for WoW Forever.
 ## Author: jwendel
-## Version: 0.1.0
+## Version: 0.2.0
 ## SavedVariables: IPStatsDB
 
 Core.lua

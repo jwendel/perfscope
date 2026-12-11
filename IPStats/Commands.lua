@@ -13,21 +13,25 @@ local VALID_METRICS = {
 local VALID_GRAPHS = {
     fps = true,
     ping = true,
+    frametime = true,
+    bandwidth = true,
+    cpu = true,
+    memory = true,
 }
 
 local function printHelp()
     ns.Print("v" .. ns.version .. " commands:")
-    ns.Print("  /ipstats show | hide | toggle  - Show or hide the HUD window")
-    ns.Print("  /ipstats lock | unlock         - Lock or unlock dragging")
-    ns.Print("  /ipstats scale <0.6-2.0>       - Resize the HUD window")
-    ns.Print("  /ipstats hide <metric>         - Hide metric (fps, ping, packetloss, bandwidth, freezes, memory, cpu)")
-    ns.Print("  /ipstats showmetric <metric>   - Show a hidden metric")
-    ns.Print("  /ipstats hidegraph <fps|ping>  - Hide a live graph")
-    ns.Print("  /ipstats showgraph <fps|ping>  - Show a live graph")
-    ns.Print("  /ipstats probe on|off|reset    - Control loopback packet-loss probe")
+    ns.Print("  /ipstats show | hide | toggle        - Show or hide the HUD window")
+    ns.Print("  /ipstats lock | unlock               - Lock or unlock dragging")
+    ns.Print("  /ipstats scale <0.6-2.0>             - Resize the HUD window")
+    ns.Print("  /ipstats hide <metric>               - Hide metric (fps, ping, packetloss, bandwidth, freezes, memory, cpu)")
+    ns.Print("  /ipstats showmetric <metric>         - Show a hidden metric")
+    ns.Print("  /ipstats hidegraph <graph>           - Hide graph (fps, ping, frametime, bandwidth, cpu, memory)")
+    ns.Print("  /ipstats showgraph <graph>           - Show a graph")
+    ns.Print("  /ipstats probe test | reset          - Test server loopback echo or reset loss stats")
     ns.Print("  /ipstats record start|stop|status|clear - Control session recording")
-    ns.Print("  /ipstats stats                 - Print current metrics snapshot")
-    ns.Print("  /ipstats reset                 - Reset HUD position & settings (keeps recorded sessions)")
+    ns.Print("  /ipstats stats | top | api           - Print live snapshot, top addons, or API audit")
+    ns.Print("  /ipstats reset                       - Reset HUD position & settings (keeps saved sessions)")
 end
 
 local function printSnapshot()
@@ -36,10 +40,11 @@ local function printSnapshot()
         return
     end
     local probe = ns.probe and ns.probe.GetState() or nil
-    local lossText = probe and string.format("%.1f%% (%d/%d lost, %s)", probe.lossPct, probe.lost, probe.sent, probe.status) or "n/a"
+    local lossText = probe and string.format("%.1f%% (%s)", probe.lossPct, probe.health) or "0.0%"
     ns.Print(string.format(
-        "FPS: %.1f (%.1f ms) | Ping H/W: %d/%d ms (±%.1f) | BW: %.1f↓ %.1f↑ KB/s [%s] | Loss: %s | Freezes: %d",
+        "FPS: %.1f (1%%L %.1f, pk %.1f ms) | Ping H/W: %d/%d ms (±%.1f) | BW: %.1f in / %.1f out KB/s [%s] | Loss: %s | CPU: %s/%s ms | Freezes: %d",
         cur.fps,
+        cur.fps1Low,
         cur.maxFrameMs > 0 and cur.maxFrameMs or cur.frameMs,
         cur.homePing,
         cur.worldPing,
@@ -48,8 +53,49 @@ local function printSnapshot()
         cur.bwOut,
         cur.worldIpType,
         lossText,
+        cur.overallCpuMs and string.format("%.2f", cur.overallCpuMs) or "n/a",
+        cur.appCpuMs and string.format("%.1f", cur.appCpuMs) or "n/a",
         cur.freezeCount
     ))
+end
+
+local function printTopAddons()
+    ns.stats.RefreshAddonBreakdown()
+    local cur = ns.stats.current
+    ns.Print("Top Addons by CPU (recent avg / peak):")
+    if cur.topCpuAddons and #cur.topCpuAddons > 0 then
+        for i, item in ipairs(cur.topCpuAddons) do
+            ns.Print(string.format("  %d. %s: %.3f ms (pk %s ms)", i, item.name, item.ms, item.peakMs and string.format("%.1f", item.peakMs) or "?"))
+        end
+    else
+        ns.Print("  (C_AddOnProfiler unavailable or no CPU data yet)")
+    end
+    ns.Print("Top Addons by Memory:")
+    if cur.topMemAddons and #cur.topMemAddons > 0 then
+        for i, item in ipairs(cur.topMemAddons) do
+            ns.Print(string.format("  %d. %s: %.1f MB", i, item.name, item.kb / 1024))
+        end
+    end
+end
+
+local function printApiAudit()
+    local audit = ns.stats.RunApiAudit()
+    local profList = {}
+    for k in pairs(audit.addOnProfilerMetrics or {}) do
+        table.insert(profList, k)
+    end
+    table.sort(profList)
+    ns.Print(string.format(
+        "API Audit: GetNetStats() returns %d vals | GetNetIpTypes=%s | Profiler=%s (%d metrics)",
+        audit.getNetStatsCount or 0,
+        tostring(audit.hasGetNetIpTypes),
+        tostring(audit.addOnProfilerEnabled),
+        #profList
+    ))
+    if #profList > 0 then
+        ns.Print("  Profiler metrics: " .. table.concat(profList, ", "))
+    end
+    ns.Print("  Full audit saved to IPStatsDB.apiAudit.")
 end
 
 local function handleSlashCommand(msg)
@@ -95,7 +141,7 @@ local function handleSlashCommand(msg)
             ns.ui.ApplyLayout()
             ns.Print("Hidden graph: " .. arg)
         else
-            ns.Print("Unknown graph '" .. arg .. "'. Valid: fps, ping")
+            ns.Print("Unknown graph '" .. arg .. "'. Valid: fps, ping, frametime, bandwidth, cpu, memory")
         end
     elseif cmd == "showgraph" then
         if VALID_GRAPHS[arg] then
@@ -104,7 +150,7 @@ local function handleSlashCommand(msg)
             ns.ui.Refresh(ns.stats.current)
             ns.Print("Showing graph: " .. arg)
         else
-            ns.Print("Unknown graph '" .. arg .. "'. Valid: fps, ping")
+            ns.Print("Unknown graph '" .. arg .. "'. Valid: fps, ping, frametime, bandwidth, cpu, memory")
         end
     elseif cmd == "toggle" then
         ns.db.visible = not ns.db.visible
@@ -126,19 +172,14 @@ local function handleSlashCommand(msg)
             ns.Print("Usage: /ipstats scale <0.6 - 2.0>")
         end
     elseif cmd == "probe" then
-        if arg == "on" then
-            ns.db.probe.enabled = true
-            ns.probe.Start()
-            ns.Print("Loopback packet-loss probe enabled.")
-        elseif arg == "off" then
-            ns.db.probe.enabled = false
-            ns.probe.Stop()
-            ns.Print("Loopback packet-loss probe disabled.")
+        if arg == "test" then
+            ns.probe.RunWhisperTest()
         elseif arg == "reset" then
             ns.probe.Reset()
-            ns.Print("Loopback probe counters reset.")
+            ns.ui.Refresh(ns.stats.current)
+            ns.Print("Network loss/health counters reset.")
         else
-            ns.Print("Usage: /ipstats probe on | off | reset")
+            ns.Print("Usage: /ipstats probe test | reset")
         end
     elseif cmd == "record" then
         if arg == "start" then
@@ -168,9 +209,14 @@ local function handleSlashCommand(msg)
         end
     elseif cmd == "stats" then
         printSnapshot()
+    elseif cmd == "top" then
+        printTopAddons()
+    elseif cmd == "api" then
+        printApiAudit()
     elseif cmd == "reset" then
         ns.ResetConfig()
         ns.stats.ResetCounters()
+        ns.probe.Reset()
         ns.Print("Configuration and live counters reset.")
     else
         ns.Print("Unknown command '" .. cmd .. "'. Type /ipstats help.")

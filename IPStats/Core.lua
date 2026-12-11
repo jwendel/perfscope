@@ -1,7 +1,7 @@
 local addonName, ns = ...
 
 ns.name = addonName
-ns.version = "0.1.0"
+ns.version = "0.2.0"
 ns.prefix = "IPStats"
 
 local getAddOnMetadata = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
@@ -14,27 +14,27 @@ end
 
 -- Default persistent configuration stored in IPStatsDB.
 ns.DEFAULTS = {
+    schemaVersion = 2,
     enabled = true,
     locked = false,
     visible = true,
     scale = 1.0,
-    bgAlpha = 0.72,
+    bgAlpha = 0.78,
     sampleInterval = 1.0,      -- seconds between network/memory/graph samples
     freezeThresholdMs = 250,   -- frame delta >= this counts as a freeze
     stutterThresholdMs = 100,  -- frame delta >= this counts as a stutter
     pingSpikeDeltaMs = 80,     -- world ping jump >= this logs a spike
     pingSpikeAbsMs = 200,      -- world ping >= this logs a spike
     probe = {
-        enabled = true,
-        interval = 3.0,        -- seconds between self-whisper loopback probes
-        timeout = 4.0,         -- seconds before an unreturned probe counts as lost
-        windowSize = 30,       -- rolling window for packet loss % calculation
+        mode = "passive",      -- passive (default) | native (auto if GetNetStats returns 5th val)
+        windowSize = 60,       -- rolling 60s window for passive loss/instability estimate
+        timeout = 4.0,         -- timeout for manual /ipstats probe test
     },
     recorder = {
         enabled = true,
-        snapshotInterval = 5.0, -- seconds between SavedVariables snapshots
+        snapshotInterval = 5.0,
         maxSessions = 20,
-        maxSamplesPerSession = 720, -- 1 hour at 5s interval
+        maxSamplesPerSession = 720,
         maxEventsPerSession = 200,
     },
     metrics = {
@@ -49,6 +49,10 @@ ns.DEFAULTS = {
     graphs = {
         fps = true,
         ping = true,
+        frametime = true,
+        bandwidth = true,
+        cpu = true,
+        memory = false,
     },
     position = {
         point = "TOPLEFT",
@@ -100,7 +104,7 @@ function ns.FireCallback(eventName, ...)
     end
 end
 
--- Simple fixed-capacity ring buffer for graphs and rolling averages.
+-- Fixed-capacity ring buffer for sparklines and rolling percentiles.
 function ns.NewRingBuffer(capacity)
     return {
         capacity = capacity,
@@ -157,6 +161,21 @@ eventFrame:SetScript("OnEvent", function(_, eventName, ...)
     end
 end)
 
+local function migrateDB(db)
+    if (db.schemaVersion or 1) < 2 then
+        -- v0.1 -> v0.2: enable new graphs and switch probe default to passive
+        db.graphs = db.graphs or {}
+        if db.graphs.frametime == nil then db.graphs.frametime = true end
+        if db.graphs.bandwidth == nil then db.graphs.bandwidth = true end
+        if db.graphs.cpu == nil then db.graphs.cpu = true end
+        if db.graphs.memory == nil then db.graphs.memory = false end
+        db.probe = db.probe or {}
+        db.probe.mode = "passive"
+        db.probe.windowSize = 60
+        db.schemaVersion = 2
+    end
+end
+
 function ns.ResetConfig()
     local sessions = IPStatsDB and IPStatsDB.sessions or {}
     IPStatsDB = ns.CopyDefaults(ns.DEFAULTS, {})
@@ -170,6 +189,8 @@ ns.RegisterWoWEvent("ADDON_LOADED", function(_, loadedName)
         return
     end
 
+    IPStatsDB = IPStatsDB or {}
+    migrateDB(IPStatsDB)
     IPStatsDB = ns.CopyDefaults(ns.DEFAULTS, IPStatsDB)
     if type(IPStatsDB.sessions) ~= "table" then
         IPStatsDB.sessions = {}
