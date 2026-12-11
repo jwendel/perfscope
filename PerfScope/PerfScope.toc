@@ -2,12 +2,13 @@
 ## Title: PerfScope
 ## Notes: Modern network, latency, packet-loss estimation, FPS, frame-time, freeze, and profiler HUD + analytics dashboard for WoW Forever.
 ## Author: jwendel
-## Version: 0.3.0
+## Version: 0.1.0
 ## IconTexture: Interface\AddOns\PerfScope\Media\Icon
 ## AddonCompartmentFunc: PerfScope_OnAddonCompartmentClick
 ## AddonCompartmentFuncOnEnter: PerfScope_OnAddonCompartmentEnter
 ## AddonCompartmentFuncOnLeave: PerfScope_OnAddonCompartmentLeave
 ## SavedVariables: PerfScopeDB
+## X-Curse-Project-ID: 1866931
 
 Core.lua
 Stats.lua

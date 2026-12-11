@@ -1,7 +1,7 @@
 local addonName, ns = ...
 
 ns.name = addonName
-ns.version = "0.3.0"
+ns.version = "0.1.0"
 ns.prefix = "PerfScope"
 ns.iconPath = "Interface\\AddOns\\PerfScope\\Media\\Icon"
 

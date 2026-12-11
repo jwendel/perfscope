@@ -146,45 +146,50 @@ function Kit.FormatMemory(kb)
     return string.format("%.0f KB", kb)
 end
 
+local GOOD_R, GOOD_G, GOOD_B = Kit.COLORS.good[1], Kit.COLORS.good[2], Kit.COLORS.good[3]
+local WARN_R, WARN_G, WARN_B = Kit.COLORS.warn[1], Kit.COLORS.warn[2], Kit.COLORS.warn[3]
+local BAD_R, BAD_G, BAD_B = Kit.COLORS.bad[1], Kit.COLORS.bad[2], Kit.COLORS.bad[3]
+local ACCENT_R, ACCENT_G, ACCENT_B = Kit.COLORS.accent[1], Kit.COLORS.accent[2], Kit.COLORS.accent[3]
+
 function Kit.FpsColor(fps)
-    if fps >= 60 then return unpack(Kit.COLORS.good)
-    elseif fps >= 30 then return unpack(Kit.COLORS.warn)
-    else return unpack(Kit.COLORS.bad) end
+    if fps >= 60 then return GOOD_R, GOOD_G, GOOD_B
+    elseif fps >= 30 then return WARN_R, WARN_G, WARN_B
+    else return BAD_R, BAD_G, BAD_B end
 end
 
 function Kit.PingColor(ms)
-    if ms <= 60 then return unpack(Kit.COLORS.good)
-    elseif ms <= 140 then return unpack(Kit.COLORS.warn)
-    else return unpack(Kit.COLORS.bad) end
+    if ms <= 60 then return GOOD_R, GOOD_G, GOOD_B
+    elseif ms <= 140 then return WARN_R, WARN_G, WARN_B
+    else return BAD_R, BAD_G, BAD_B end
 end
 
 function Kit.FrameTimeColor(ms)
-    if ms <= 18 then return unpack(Kit.COLORS.good)
-    elseif ms <= 40 then return unpack(Kit.COLORS.warn)
-    else return unpack(Kit.COLORS.bad) end
+    if ms <= 18 then return GOOD_R, GOOD_G, GOOD_B
+    elseif ms <= 40 then return WARN_R, WARN_G, WARN_B
+    else return BAD_R, BAD_G, BAD_B end
 end
 
 function Kit.BwColor(kbps)
     if kbps <= 0.01 then return 0.55, 0.62, 0.72
-    else return unpack(Kit.COLORS.accent) end
+    else return ACCENT_R, ACCENT_G, ACCENT_B end
 end
 
 function Kit.CpuColor(ms)
-    if ms < 3.0 then return unpack(Kit.COLORS.good)
-    elseif ms < 8.0 then return unpack(Kit.COLORS.warn)
-    else return unpack(Kit.COLORS.bad) end
+    if ms < 3.0 then return GOOD_R, GOOD_G, GOOD_B
+    elseif ms < 8.0 then return WARN_R, WARN_G, WARN_B
+    else return BAD_R, BAD_G, BAD_B end
 end
 
 function Kit.MemColor(mb)
     if mb < 400 then return 0.45, 0.76, 0.98
-    elseif mb < 750 then return unpack(Kit.COLORS.warn)
-    else return unpack(Kit.COLORS.bad) end
+    elseif mb < 750 then return WARN_R, WARN_G, WARN_B
+    else return BAD_R, BAD_G, BAD_B end
 end
 
 function Kit.LossColor(pct)
-    if pct < 1.0 then return unpack(Kit.COLORS.good)
-    elseif pct < 5.0 then return unpack(Kit.COLORS.warn)
-    else return unpack(Kit.COLORS.bad) end
+    if pct < 1.0 then return GOOD_R, GOOD_G, GOOD_B
+    elseif pct < 5.0 then return WARN_R, WARN_G, WARN_B
+    else return BAD_R, BAD_G, BAD_B end
 end
 
 -- High-resolution 60-sample continuous filled-area + bright top-cap sparkline chart.
@@ -595,14 +600,16 @@ local function anchorTooltipToHud(anchorFrame)
     end
 end
 
-local function populateTooltip(anchorFrame)
+local function populateTooltip(anchorFrame, refreshCpu)
     if not ns.stats then
         return
     end
     local dbg = ns.db and ns.db.debug
     local t0 = dbg and ns.DebugNowMs() or nil
 
-    ns.stats.RefreshAddonCpu()
+    if refreshCpu then
+        ns.stats.RefreshAddonCpu()
+    end
 
     local cur = ns.stats.current
     local env = ns.stats.environment or {}
@@ -676,6 +683,10 @@ function UI.ApplyLayout()
         return
     end
 
+    if ns.db.position and ns.db.position.point ~= "TOPLEFT" and (mainFrame:GetHeight() or 0) > 0 then
+        pinTopLeft(true)
+    end
+
     mainFrame:SetScale(ns.db.scale or 1.0)
     Kit.ApplyFlatBackdrop(mainFrame, Kit.COLORS.bg, Kit.COLORS.border, ns.db.bgAlpha or 0.84)
 
@@ -745,6 +756,35 @@ function UI.ApplyLayout()
         mainFrame:Show()
     else
         mainFrame:Hide()
+    end
+end
+
+local function pinTopLeft(saveToDb)
+    if not mainFrame then
+        return
+    end
+    local left = mainFrame:GetLeft()
+    local top = mainFrame:GetTop()
+    local uiTop = UIParent and UIParent:GetTop()
+    if not (left and top and uiTop) then
+        return
+    end
+    local frameScale = mainFrame:GetEffectiveScale() or 1
+    local uiScale = UIParent:GetEffectiveScale() or 1
+    if frameScale <= 0 then
+        return
+    end
+    local x = math.floor(left + 0.5)
+    local y = math.floor((top - (uiTop * uiScale / frameScale)) + 0.5)
+    mainFrame:ClearAllPoints()
+    mainFrame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", x, y)
+    if saveToDb and ns.db then
+        ns.db.position = {
+            point = "TOPLEFT",
+            relativePoint = "TOPLEFT",
+            x = x,
+            y = y,
+        }
     end
 end
 
@@ -931,7 +971,7 @@ function UI.Refresh(cur)
     end
 
     if GameTooltip:IsOwned(mainFrame) then
-        populateTooltip(mainFrame)
+        populateTooltip(mainFrame, false)
     end
 end
 
@@ -1212,18 +1252,10 @@ local function buildUI()
     end)
     mainFrame:SetScript("OnDragStop", function(self)
         self:StopMovingOrSizing()
-        local point, _, relativePoint, x, y = self:GetPoint(1)
-        if ns.db then
-            ns.db.position = {
-                point = point,
-                relativePoint = relativePoint,
-                x = math.floor(x + 0.5),
-                y = math.floor(y + 0.5),
-            }
-        end
+        pinTopLeft(true)
     end)
     mainFrame:SetScript("OnEnter", function(self)
-        populateTooltip(self)
+        populateTooltip(self, true)
     end)
     mainFrame:SetScript("OnLeave", function()
         if GameTooltip:IsOwned(mainFrame) then
@@ -1233,6 +1265,9 @@ local function buildUI()
 
     UI.ApplyPosition()
     UI.ApplyLayout()
+    if ns.db and ns.db.position and ns.db.position.point ~= "TOPLEFT" then
+        pinTopLeft(true)
+    end
     registerBlizzardSettings()
 end
 
