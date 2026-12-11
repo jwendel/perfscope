@@ -1,24 +1,23 @@
-## PerfScope v0.2.0
+## PerfScope (Upcoming Release)
 
-Major Diagnostics Dashboard overhaul with interactive chart scrubbing, a 4-subsystem health scorecard, Session Replay, and configurable polling & history settings.
+Adds **World of Warcraft Retail (`12.1.7`)** support alongside **WoW Forever (`1.60.1`)**, a wider 2-column Diagnostics Dashboard, full 9-graph Session Replay, 5-minute auto-clearing health alerts, and major performance optimizations.
 
 ### New
-- **All-in-One Diagnostics Dashboard**: Replaces the old Overview tab with a live 4-subsystem Health Scorecard (**Rendering**, **Network**, **Addons CPU**, **UI Lua / GC**), a **3x3 grid of all 9 synchronized charts** on one page (FPS, Frame Time, Frame Jitter, World Ping, Net Loss, Bandwidth In, CPU, UI Lua Memory, and Lua Churn), a live **Recent Problems & Events** feed, and a hoverable system summary footer.
-- **Interactive Chart Hover & Event Markers**: Hover any chart on the HUD, Diagnostics Dashboard, or Session Replay to inspect exact historical values and timestamps with synchronized crosshairs across all 9 Dashboard timelines and color-coded markers for freezes, stutters, ping spikes, network stalls, GC sweeps, and addon spikes.
-- **Session Replay**: Select any saved session on the **Sessions** tab to scrub through its recorded FPS, Frame Time, Ping, CPU, or UI Lua Memory timeline alongside timestamped incidents, plus **Start New Session** and **Stop & Save** buttons.
-- **Configurable Polling Rate, History & Retention**: Choose your **Poll Rate** (`0.5s`, `1s`, `2s`, `5s`), **Live History** depth (`300` to `1800` samples, resized without losing active data), and **Saved Sessions** limit (`5` to `50`) in **Settings & API** or via `/perfscope poll` and `/perfscope history`.
-- **HUD Opacity Slider**: Smoothly adjust HUD background transparency from `0%` to `100%` by dragging or scrolling in **Settings & API**.
-- **Frame-Time Jitter & Lua GC Churn**: Added frame pacing jitter (`±ms`), UI Lua allocation rate (`+KB/s`), and major GC sweep tracking across the HUD, Dashboard, and recorded sessions.
-- **Top Addons Sort Modes & Spike Tooltips**: Sort Top 10 CPU addons by **Recent**, **Session**, **Peak**, or **>10ms** spikes, and hover any bar for detailed CPU averages and spike counts (`>10ms`, `>50ms`, `>100ms`).
-- **Chat Health Summary**: Added `/perfscope health` to print the current 4-subsystem health report and latest incidents to chat.
+- **World of Warcraft Retail Support**: Packaged with multi-interface support for both **WoW Retail (`12.1.7`)** and **WoW Forever (`1.60.1`)**.
+- **Wider 2-Column Diagnostics Dashboard**: Rearranged the 9 synchronized Diagnostics charts into 2 wider columns (`+52%` chart width) with the live **Recent Problems & Events** feed paired cleanly beside **Lua Churn**.
+- **Full 9-Graph Session Replay & Paging**: Added **Jitter**, **Loss**, **BW**, and **Churn** graphs to the **Sessions** tab (matching all 9 Diagnostics timelines), plotted recorded incident markers on the replay chart, expanded the session summary with full network/hardware/top-addon metrics, and added mouse-wheel scrolling + `< / >` paging to browse all 50 saved sessions.
+- **0.1s (10 Hz) Poll Rate**: Added an ultra-high-resolution `0.1s` sampling option in **Settings & API** and `/perfscope poll <0.1-10>`.
+- **5-Minute Auto-Clearing Health Alerts & Conditional `Clear` Button**: Health card alerts (**Rendering**, **Network**, **Addons CPU**) now auto-clear after 5 minutes of smooth play instead of staying permanently red/amber from earlier spikes, and a `Clear` button appears automatically whenever there are active incidents to dismiss.
 
 ### Improved
-- **Cleaner HUD & Compact Strip**: Removed the redundant red `REC` badge from the HUD header and compact strip (sessions record silently in the background) and added the PerfScope icon to the compact strip.
-- **Higher-Resolution Session Recording**: Recorded sessions now capture 2-second snapshots (up to 900 samples per session) with frame jitter, Lua GC churn, background FPS cap state, and incident logs.
-- **Background FPS Cap Awareness**: Alt-tabbing while WoW's background FPS cap is enabled no longer triggers false rendering warnings or stutter counts.
-- **Lower Dashboard Overhead**: Eliminated redundant per-second backdrop and replay redraws when the Diagnostics Dashboard is open.
+- **Richer Structured Tooltips**: Redesigned all 4 Health Card tooltips with aligned sections, color-coded status badges, top 3 recent/session spike & CPU addons, and display/network CVars. Hovering any Diagnostics or Session Replay chart now shows a full multi-section snapshot (including Home Ping, Bandwidth Out, and exact matching incident messages).
+- **Clearer Diag History Labels**: Renamed `Live History` to **Diag History** displaying actual wall-clock durations for your current Poll Rate (`30s`–`30m`), with an inline summary and hover tooltip noting that it controls the Dashboard Diagnostics **Full** zoom view.
+- **Clearer Compact Strip Label**: Renamed `CPU 0.02ms` to `AddOns 0.02ms` in Compact Strip mode.
+- **Lower Dashboard & HUD Overhead**: Built health card tooltips lazily on hover, fused Diagnostics timeline extraction into a single pass, cached unchanged HUD card text/colors, and eliminated redundant per-tick environment recapturing.
+- **Cleaner GC Sweep Logging**: Coalesced multi-second incremental Lua garbage-collection cycles into a single summary event instead of logging consecutive harmless frames.
 
 ### Fixed
-- **HUD Position Jumping on Reload**: Fixed toggling graphs shifting the HUD vertically right after `/reload` before the window was moved.
-- **False Startup Addon Spikes**: Login and reload bursts no longer flood the live incident feed during the initial loading grace window.
-- **Session Counter Isolation & Chart Minimums**: Fixed cumulative freeze/stutter/spike counters carrying over into newly started sessions and prevented empty zero samples from skewing FPS and World Ping chart minimums.
+- **HUD Scaling Position Pinning**: Changing HUD Scale now keeps the HUD's top-left corner pinned at the same physical screen position.
+- **Long Loading Screen False Freezes**: Loading screens longer than 3.5 seconds no longer log bogus freezes on exit.
+- **Active Session Summary Preservation**: Resetting live counters no longer wipes already-recorded totals from the active session.
+- **HUD Timeline Sync & Tooltip Cleanup**: Kept HUD 60s event markers aligned during zero-ping ticks, fixed Session Replay boundary event matching, prevented Diagnostics `mid` zoom from exceeding `full`, and ensured tooltips close cleanly when hiding windows with `ESC`.

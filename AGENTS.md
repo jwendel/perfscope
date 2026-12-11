@@ -2,7 +2,7 @@
 
 ## Structure & Metadata
 
-- Addon source lives in `PerfScope/`, packaged for **World of Warcraft: Forever** (`## Interface: 16001`, mapped to `1.60.1` on CurseForge).
+- Addon source lives in `PerfScope/`, packaged for **World of Warcraft Retail** (`120107` / `12.1.7`) and **World of Warcraft: Forever** (`16001` / `1.60.1`) via multi-interface `## Interface: 120107, 16001`.
 - Metadata lives in `PerfScope/PerfScope.toc` (`## Version`, `## Interface`, `## X-Curse-Project-ID: 1866931`).
 - `PerfScope/Core.lua` sets a fallback `ns.version` and reads `## Version` from `PerfScope.toc` at runtime via `GetAddOnMetadata`.
 - Packaging rules live in `.pkgmeta` (`package-as: PerfScope`, `manual-changelog` pointing to `CHANGELOG.md`, `move-folders` relocating `PerfScope/PerfScope` to `PerfScope`, and `ignore` excluding non-addon files).

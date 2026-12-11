@@ -4,7 +4,7 @@
 
 # PerfScope
 
-A lightweight network, latency, packet-loss estimation, FPS, frame-time, freeze, and profiler HUD + session recorder addon for **World of Warcraft: Forever** (`_forever_`, Interface `16001`).
+A lightweight network, latency, packet-loss estimation, FPS, frame-time, freeze, and profiler HUD + diagnostics dashboard & session recorder addon for **World of Warcraft** (**Retail** `12.1.7` / Interface `120107` and **Forever** `1.60.1` / Interface `16001`).
 
 Inspired by [NetStats](https://www.curseforge.com/wow/addons/netstats), expanded with scaled live graphs, full `C_AddOnProfiler` telemetry, top-addon CPU/memory breakdowns, hardware/network CVar capture, and automatic SavedVariables session recording.
 
@@ -29,9 +29,13 @@ Inspired by [NetStats](https://www.curseforge.com/wow/addons/netstats), expanded
 | **Environment & Context** | `GetBuildInfo()`, `GetPhysicalScreenSize()`, `C_VideoOptions`, `GetCVar`, `GetInstanceInfo()`, `C_Map` | Captures `gxApi`, GPU adapter, resolution, `disableServerNagle`, `useIPv6`, combat state, group size, and zone |
 | **Session Recording & Replay** | `SavedVariables: PerfScopeDB` | Persists 2s time-series samples (including frame jitter, GC churn, background-cap flags), timestamped incident events (freezes, stutters, ping spikes, stalls, GC sweeps, addon spikes), top stutter offenders, and interactive Session Replay graphs |
 
-## Installation (WoW Forever)
+## Installation (WoW Retail & Forever)
 
 ```bash
+# Retail
+./scripts/link-addon.sh "/path/to/World of Warcraft/_retail_/Interface/AddOns"
+
+# Forever
 ./scripts/link-addon.sh "/path/to/World of Warcraft/_forever_/Interface/AddOns"
 ```
 
@@ -57,4 +61,4 @@ Use `/perfscope` (or `/ps`), click **PerfScope** in the minimap Addon Compartmen
 ## Recorded Data Location
 
 Written by WoW on logout or `/reload`:
-`.../World of Warcraft/_forever_/WTF/Account/<ACCOUNT>/SavedVariables/PerfScope.lua`
+`.../World of Warcraft/<_retail_|_forever_>/WTF/Account/<ACCOUNT>/SavedVariables/PerfScope.lua`
