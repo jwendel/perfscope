@@ -2,7 +2,7 @@ local addonName, ns = ...
 
 -- Session recorder that persists hardware/client metadata, compact snapshots,
 -- all dynamic C_AddOnProfiler metrics, top CPU/Memory addons, and discrete
--- anomaly events into IPStatsDB.sessions.
+-- anomaly events into PerfScopeDB.sessions.
 
 local Recorder = {}
 ns.recorder = Recorder

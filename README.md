@@ -1,4 +1,4 @@
-# IPStats
+# PerfScope
 
 A lightweight network, latency, packet-loss estimation, FPS, frame-time, freeze, and profiler HUD + session recorder addon for **World of Warcraft: Forever** (`_forever_`, Interface `16001`).
 
@@ -15,9 +15,9 @@ Inspired by [NetStats](https://www.curseforge.com/wow/addons/netstats), expanded
 | **Bandwidth & IP Protocol** | `GetNetStats()`, `GetNetIpTypes()` | Download/upload KB/s, IPv4/IPv6 detection, scaled bandwidth-in graph |
 | **Streaming / Background DL** | `GetAvailableBandwidth()`, `GetDownloadedPercentage()`, `GetBackgroundLoadingStatus()`, `GetFileStreamingStatus()` | Captured & displayed in tooltip when active |
 | **Addon & Lua Memory** | `collectgarbage("count")`, `UpdateAddOnMemoryUsage()` | Total addon & Lua heap, Top 5 memory addons, optional scaled memory graph |
-| **Addon & App CPU** | `C_AddOnProfiler` (dynamic `Enum.AddOnProfilerMetric`) | Captures every available metric for overall addons, game app, IPStats, and Top 5 CPU addons + dual-layer scaled CPU graph |
+| **Addon & App CPU** | `C_AddOnProfiler` (dynamic `Enum.AddOnProfilerMetric`) | Captures every available metric for overall addons, game app, PerfScope, and Top 10 CPU addons + dual-layer scaled CPU graph |
 | **Environment & Context** | `GetBuildInfo()`, `GetPhysicalScreenSize()`, `C_VideoOptions`, `GetCVar`, `GetInstanceInfo()`, `C_Map` | Captures `gxApi`, GPU adapter, resolution, `disableServerNagle`, `useIPv6`, combat state, group size, and zone |
-| **Session Recording & API Audit** | `SavedVariables: IPStatsDB` | Persists session summaries, 5s snapshots, anomaly events, final profiler tables, and a live client API audit |
+| **Session Recording & API Audit** | `SavedVariables: PerfScopeDB` | Persists session summaries, 5s snapshots, anomaly events, final profiler tables, and a live client API audit |
 
 ## Installation (WoW Forever)
 
@@ -27,20 +27,20 @@ Inspired by [NetStats](https://www.curseforge.com/wow/addons/netstats), expanded
 
 ## Slash Commands
 
-Use `/ipstats` (or `/ips`), click **IPStats** in the minimap Addon Compartment, or open **ESC → Options → AddOns → IPStats**:
+Use `/perfscope` (or `/ps`), click **PerfScope** in the minimap Addon Compartment, or open **ESC → Options → AddOns → PerfScope**:
 
-- `/ipstats dashboard | ui` — Open the 4-tab Analytics Dashboard (Overview, Top Addons, Sessions, Settings & API)
-- `/ipstats compact` — Toggle compact single-line strip mode
-- `/ipstats show | hide | toggle` — Show or hide the HUD
-- `/ipstats lock | unlock` — Lock or unlock window dragging
-- `/ipstats scale <0.6-2.0>` — Scale the HUD
-- `/ipstats hidegraph <graph>` / `/ipstats showgraph <graph>` — Toggle `fps`, `ping`, `frametime`, `bandwidth`, `cpu`, `memory` (or click the pills directly on the HUD)
-- `/ipstats probe test | reset` — Run a 3-packet self-whisper loopback diagnostic or reset loss counters
-- `/ipstats record start | stop | status | clear` — Manage SavedVariables session recording
-- `/ipstats stats | top | api` — Print live snapshot, top CPU/memory addons, or live client API audit
-- `/ipstats reset` — Reset HUD position & settings (keeps saved sessions)
+- `/perfscope dashboard | ui` — Open the 4-tab Analytics Dashboard (Overview, Top Addons, Sessions, Settings & API)
+- `/perfscope compact` — Toggle compact single-line strip mode
+- `/perfscope show | hide | toggle` — Show or hide the HUD
+- `/perfscope lock | unlock` — Lock or unlock window dragging
+- `/perfscope scale <0.6-2.0>` — Scale the HUD
+- `/perfscope hidegraph <graph>` / `/perfscope showgraph <graph>` — Toggle `fps`, `ping`, `frametime`, `bandwidth`, `cpu`, `memory` (or click the pills directly on the HUD)
+- `/perfscope probe test | reset` — Run a 3-packet self-whisper loopback diagnostic or reset loss counters
+- `/perfscope record start | stop | status | clear` — Manage SavedVariables session recording
+- `/perfscope stats | top | api` — Print live snapshot, top CPU/memory addons, or live client API audit
+- `/perfscope reset` — Reset HUD position & settings (keeps saved sessions)
 
 ## Recorded Data Location
 
 Written by WoW on logout or `/reload`:
-`.../World of Warcraft/_forever_/WTF/Account/<ACCOUNT>/SavedVariables/IPStats.lua`
+`.../World of Warcraft/_forever_/WTF/Account/<ACCOUNT>/SavedVariables/PerfScope.lua`

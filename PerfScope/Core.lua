@@ -2,7 +2,7 @@ local addonName, ns = ...
 
 ns.name = addonName
 ns.version = "0.3.0"
-ns.prefix = "IPStats"
+ns.prefix = "PerfScope"
 
 local getAddOnMetadata = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
 if getAddOnMetadata then
@@ -12,7 +12,7 @@ if getAddOnMetadata then
     end
 end
 
--- Default persistent configuration stored in IPStatsDB.
+-- Default persistent configuration stored in PerfScopeDB.
 ns.DEFAULTS = {
     schemaVersion = 3,
     enabled = true,
@@ -82,7 +82,7 @@ function ns.CopyDefaults(src, dst)
 end
 
 function ns.Print(msg)
-    DEFAULT_CHAT_FRAME:AddMessage("|cff4fc3f7[IPStats]|r " .. tostring(msg))
+    DEFAULT_CHAT_FRAME:AddMessage("|cff4fc3f7[PerfScope]|r " .. tostring(msg))
 end
 
 -- Lightweight internal pub/sub callback bus between addon modules.
@@ -138,7 +138,7 @@ function ns.NewRingBuffer(capacity)
 end
 
 -- Central WoW event dispatcher frame.
-local eventFrame = CreateFrame("Frame", "IPStatsEventFrame")
+local eventFrame = CreateFrame("Frame", "PerfScopeEventFrame")
 ns.eventFrame = eventFrame
 
 local eventHandlers = {}
@@ -182,12 +182,12 @@ local function migrateDB(db)
 end
 
 function ns.ResetConfig()
-    local sessions = IPStatsDB and IPStatsDB.sessions or {}
-    local audit = IPStatsDB and IPStatsDB.apiAudit or nil
-    IPStatsDB = ns.CopyDefaults(ns.DEFAULTS, {})
-    IPStatsDB.sessions = sessions
-    IPStatsDB.apiAudit = audit
-    ns.db = IPStatsDB
+    local sessions = PerfScopeDB and PerfScopeDB.sessions or {}
+    local audit = PerfScopeDB and PerfScopeDB.apiAudit or nil
+    PerfScopeDB = ns.CopyDefaults(ns.DEFAULTS, {})
+    PerfScopeDB.sessions = sessions
+    PerfScopeDB.apiAudit = audit
+    ns.db = PerfScopeDB
     ns.FireCallback("CONFIG_RESET")
 end
 
@@ -196,13 +196,13 @@ ns.RegisterWoWEvent("ADDON_LOADED", function(_, loadedName)
         return
     end
 
-    IPStatsDB = IPStatsDB or {}
-    migrateDB(IPStatsDB)
-    IPStatsDB = ns.CopyDefaults(ns.DEFAULTS, IPStatsDB)
-    if type(IPStatsDB.sessions) ~= "table" then
-        IPStatsDB.sessions = {}
+    PerfScopeDB = PerfScopeDB or {}
+    migrateDB(PerfScopeDB)
+    PerfScopeDB = ns.CopyDefaults(ns.DEFAULTS, PerfScopeDB)
+    if type(PerfScopeDB.sessions) ~= "table" then
+        PerfScopeDB.sessions = {}
     end
-    ns.db = IPStatsDB
+    ns.db = PerfScopeDB
 
     ns.FireCallback("ADDON_INITIALIZED")
 end)

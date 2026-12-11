@@ -1,13 +1,13 @@
 ## Interface: 16001
-## Title: IPStats
+## Title: PerfScope
 ## Notes: Modern network, latency, packet-loss estimation, FPS, frame-time, freeze, and profiler HUD + analytics dashboard for WoW Forever.
 ## Author: jwendel
 ## Version: 0.3.0
 ## IconTexture: Interface\Icons\Trade_Engineering
-## AddonCompartmentFunc: IPStats_OnAddonCompartmentClick
-## AddonCompartmentFuncOnEnter: IPStats_OnAddonCompartmentEnter
-## AddonCompartmentFuncOnLeave: IPStats_OnAddonCompartmentLeave
-## SavedVariables: IPStatsDB
+## AddonCompartmentFunc: PerfScope_OnAddonCompartmentClick
+## AddonCompartmentFuncOnEnter: PerfScope_OnAddonCompartmentEnter
+## AddonCompartmentFuncOnLeave: PerfScope_OnAddonCompartmentLeave
+## SavedVariables: PerfScopeDB
 
 Core.lua
 Stats.lua

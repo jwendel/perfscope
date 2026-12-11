@@ -472,7 +472,7 @@ local function populateTooltip(anchorFrame)
 
     GameTooltip:SetOwner(anchorFrame or mainFrame, "ANCHOR_RIGHT")
     GameTooltip:ClearLines()
-    GameTooltip:AddDoubleLine("IPStats", "v" .. ns.version, 0.30, 0.76, 0.98, 0.65, 0.72, 0.80)
+    GameTooltip:AddDoubleLine("PerfScope", "v" .. ns.version, 0.30, 0.76, 0.98, 0.65, 0.72, 0.80)
 
     if env.clientVersion then
         GameTooltip:AddDoubleLine(
@@ -743,12 +743,12 @@ local function registerBlizzardSettings()
     if not (Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory) then
         return
     end
-    local panel = CreateFrame("Frame", "IPStatsBlizzOptionsPanel")
-    panel.name = "IPStats"
+    local panel = CreateFrame("Frame", "PerfScopeBlizzOptionsPanel")
+    panel.name = "PerfScope"
 
     local heading = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     heading:SetPoint("TOPLEFT", 16, -16)
-    heading:SetText("IPStats  v" .. ns.version)
+    heading:SetText("PerfScope  v" .. ns.version)
 
     local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     desc:SetPoint("TOPLEFT", heading, "BOTTOMLEFT", 0, -6)
@@ -758,7 +758,7 @@ local function registerBlizzardSettings()
     local openBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
     openBtn:SetSize(190, 26)
     openBtn:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -14)
-    openBtn:SetText("Open IPStats Dashboard")
+    openBtn:SetText("Open PerfScope Dashboard")
     openBtn:SetScript("OnClick", function()
         if ns.dashboard then
             ns.dashboard.Show()
@@ -790,7 +790,7 @@ local function registerBlizzardSettings()
         if v then ns.recorder.StartSession() else ns.recorder.StopSession() end
     end)
 
-    local category = Settings.RegisterCanvasLayoutCategory(panel, "IPStats")
+    local category = Settings.RegisterCanvasLayoutCategory(panel, "PerfScope")
     Settings.RegisterAddOnCategory(category)
     UI.settingsCategory = category
 end
@@ -801,7 +801,7 @@ local function buildUI()
     end
 
     local template = BackdropTemplateMixin and "BackdropTemplate" or nil
-    mainFrame = CreateFrame("Frame", "IPStatsFrame", UIParent, template)
+    mainFrame = CreateFrame("Frame", "PerfScopeFrame", UIParent, template)
     mainFrame:SetFrameStrata("MEDIUM")
     mainFrame:SetClampedToScreen(true)
     mainFrame:SetMovable(true)
@@ -834,7 +834,7 @@ local function buildUI()
     title:SetPoint("LEFT", brandPip, "RIGHT", 6, 0)
     title:SetTextColor(Kit.COLORS.text[1], Kit.COLORS.text[2], Kit.COLORS.text[3])
     Kit.SetFontSize(title, 11, "")
-    title:SetText("IPStats")
+    title:SetText("PerfScope")
 
     -- Clickable REC toggle pill
     recBtn = CreateFrame("Button", nil, headerBar)
@@ -869,7 +869,7 @@ local function buildUI()
     closeBtn = Kit.CreateButton(headerBar, 18, 16, "x", function()
         ns.db.visible = false
         UI.ApplyLayout()
-        ns.Print("HUD hidden. Click IPStats in the Addon Compartment or run /ipstats show.")
+        ns.Print("HUD hidden. Click PerfScope in the Addon Compartment or run /perfscope show.")
     end, "Hide HUD")
     closeBtn:SetPoint("RIGHT", headerBar, "RIGHT", -5, 0)
 
@@ -1003,8 +1003,8 @@ local function buildUI()
     registerBlizzardSettings()
 end
 
--- Global Addon Compartment callbacks declared in IPStats.toc
-function IPStats_OnAddonCompartmentClick(_, buttonName)
+-- Global Addon Compartment callbacks declared in PerfScope.toc
+function PerfScope_OnAddonCompartmentClick(_, buttonName)
     if not ns.db then
         return
     end
@@ -1024,17 +1024,17 @@ function IPStats_OnAddonCompartmentClick(_, buttonName)
     end
 end
 
-function IPStats_OnAddonCompartmentEnter(_, menuButton)
+function PerfScope_OnAddonCompartmentEnter(_, menuButton)
     GameTooltip:SetOwner(menuButton or UIParent, "ANCHOR_LEFT")
     GameTooltip:ClearLines()
-    GameTooltip:AddDoubleLine("IPStats", "v" .. ns.version, 0.30, 0.76, 0.98, 0.7, 0.75, 0.82)
+    GameTooltip:AddDoubleLine("PerfScope", "v" .. ns.version, 0.30, 0.76, 0.98, 0.7, 0.75, 0.82)
     GameTooltip:AddLine("Left-Click: Toggle HUD", 0.85, 0.90, 0.95)
     GameTooltip:AddLine("Right-Click: Open Analytics Dashboard", 0.85, 0.90, 0.95)
     GameTooltip:AddLine("Shift-Click: Toggle Compact Strip", 0.85, 0.90, 0.95)
     GameTooltip:Show()
 end
 
-function IPStats_OnAddonCompartmentLeave()
+function PerfScope_OnAddonCompartmentLeave()
     GameTooltip:Hide()
 end
 

@@ -329,7 +329,7 @@ local function buildDashboard()
     local Kit = ns.uiKit
     local template = BackdropTemplateMixin and "BackdropTemplate" or nil
 
-    frame = CreateFrame("Frame", "IPStatsDashboardFrame", UIParent, template)
+    frame = CreateFrame("Frame", "PerfScopeDashboardFrame", UIParent, template)
     frame:SetSize(WIN_W, WIN_H)
     frame:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
     frame:SetFrameStrata("DIALOG")
@@ -343,7 +343,7 @@ local function buildDashboard()
     frame:Hide()
 
     if UISpecialFrames then
-        table.insert(UISpecialFrames, "IPStatsDashboardFrame")
+        table.insert(UISpecialFrames, "PerfScopeDashboardFrame")
     end
 
     -- Header bar
@@ -368,7 +368,7 @@ local function buildDashboard()
     local title = hdr:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     title:SetPoint("LEFT", pip, "RIGHT", 7, 0)
     title:SetTextColor(Kit.COLORS.text[1], Kit.COLORS.text[2], Kit.COLORS.text[3])
-    title:SetText("IPStats Analytics Dashboard")
+    title:SetText("PerfScope Analytics Dashboard")
 
     local ver = hdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     ver:SetPoint("LEFT", title, "RIGHT", 8, 0)
@@ -664,7 +664,7 @@ local function buildDashboard()
         local refreshAuditBtn = Kit.CreateButton(apiBox, 118, 22, "Run API Audit", function()
             ns.stats.RunApiAudit()
             refreshSettingsAndAudit()
-            ns.Print("Live API audit refreshed and saved to IPStatsDB.apiAudit.")
+            ns.Print("Live API audit refreshed and saved to PerfScopeDB.apiAudit.")
         end)
         refreshAuditBtn:SetPoint("BOTTOMLEFT", apiBox, "BOTTOMLEFT", 10, 10)
 

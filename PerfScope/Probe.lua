@@ -9,13 +9,13 @@ local addonName, ns = ...
 --        - Active zero-bandwidth socket stalls (bwIn == 0 & bwOut == 0)
 --        - Severe world latency jumps / spikes relative to rolling baseline
 --        - Sharp world-vs-home latency divergence spikes
---   3. An optional manual `/ipstats probe test` self-whisper diagnostic to
+--   3. An optional manual `/perfscope probe test` self-whisper diagnostic to
 --      verify whether the current server echoes loopback whispers at all.
 
 local Probe = {}
 ns.probe = Probe
 
-local PROBE_PREFIX = "IPStatsPing"
+local PROBE_PREFIX = "PerfScopePing"
 
 local state = {
     source = "passive", -- native | passive
@@ -142,7 +142,7 @@ function Probe.Reset()
     state.health = "Good"
 end
 
--- Optional manual loopback diagnostic (/ipstats probe test)
+-- Optional manual loopback diagnostic (/perfscope probe test)
 local function getSelfTarget()
     local name, realm = UnitFullName("player")
     if not name or name == "" then

@@ -9,8 +9,8 @@ fi
 ADDONS_DIR="$1"
 MODE="${2:---symlink}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SRC_DIR="${REPO_ROOT}/IPStats"
-DEST_DIR="${ADDONS_DIR}/IPStats"
+SRC_DIR="${REPO_ROOT}/PerfScope"
+DEST_DIR="${ADDONS_DIR}/PerfScope"
 
 if [[ ! -d "${ADDONS_DIR}" ]]; then
     echo "Error: AddOns directory does not exist: ${ADDONS_DIR}" >&2

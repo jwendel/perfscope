@@ -553,7 +553,7 @@ function Stats.ResetCounters()
     end
 end
 
-local tickerFrame = CreateFrame("Frame", "IPStatsSamplerFrame")
+local tickerFrame = CreateFrame("Frame", "PerfScopeSamplerFrame")
 
 tickerFrame:SetScript("OnUpdate", function(_, elapsed)
     if not ns.db or not ns.db.enabled then

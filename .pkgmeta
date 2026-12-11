@@ -1,7 +1,7 @@
-package-as: IPStats
+package-as: PerfScope
 
 move-folders:
-  IPStats/IPStats: IPStats
+  PerfScope/PerfScope: PerfScope
 
 ignore:
   - README.md
