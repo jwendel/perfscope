@@ -21,11 +21,11 @@ local VALID_GRAPHS = {
 
 local function printHelp()
     ns.Print("v" .. ns.version .. " commands:")
+    ns.Print("  /ipstats dashboard | ui              - Open the 4-tab Analytics Dashboard")
+    ns.Print("  /ipstats compact                     - Toggle compact single-line strip mode")
     ns.Print("  /ipstats show | hide | toggle        - Show or hide the HUD window")
     ns.Print("  /ipstats lock | unlock               - Lock or unlock dragging")
     ns.Print("  /ipstats scale <0.6-2.0>             - Resize the HUD window")
-    ns.Print("  /ipstats hide <metric>               - Hide metric (fps, ping, packetloss, bandwidth, freezes, memory, cpu)")
-    ns.Print("  /ipstats showmetric <metric>         - Show a hidden metric")
     ns.Print("  /ipstats hidegraph <graph>           - Hide graph (fps, ping, frametime, bandwidth, cpu, memory)")
     ns.Print("  /ipstats showgraph <graph>           - Show a graph")
     ns.Print("  /ipstats probe test | reset          - Test server loopback echo or reset loss stats")
@@ -64,7 +64,8 @@ local function printTopAddons()
     local cur = ns.stats.current
     ns.Print("Top Addons by CPU (recent avg / peak):")
     if cur.topCpuAddons and #cur.topCpuAddons > 0 then
-        for i, item in ipairs(cur.topCpuAddons) do
+        for i = 1, math.min(5, #cur.topCpuAddons) do
+            local item = cur.topCpuAddons[i]
             ns.Print(string.format("  %d. %s: %.3f ms (pk %s ms)", i, item.name, item.ms, item.peakMs and string.format("%.1f", item.peakMs) or "?"))
         end
     else
@@ -72,7 +73,8 @@ local function printTopAddons()
     end
     ns.Print("Top Addons by Memory:")
     if cur.topMemAddons and #cur.topMemAddons > 0 then
-        for i, item in ipairs(cur.topMemAddons) do
+        for i = 1, math.min(5, #cur.topMemAddons) do
+            local item = cur.topMemAddons[i]
             ns.Print(string.format("  %d. %s: %.1f MB", i, item.name, item.kb / 1024))
         end
     end
@@ -109,6 +111,16 @@ local function handleSlashCommand(msg)
 
     if cmd == "help" or cmd == "?" then
         printHelp()
+    elseif cmd == "dashboard" or cmd == "dash" or cmd == "ui" or cmd == "config" or cmd == "options" then
+        if ns.dashboard then
+            ns.dashboard.Toggle()
+        end
+    elseif cmd == "compact" then
+        ns.db.compact = not ns.db.compact
+        ns.db.visible = true
+        ns.ui.ApplyLayout()
+        ns.ui.Refresh(ns.stats.current)
+        ns.Print(ns.db.compact and "Switched to compact strip mode." or "Expanded to full HUD mode.")
     elseif cmd == "show" then
         ns.db.visible = true
         ns.ui.ApplyLayout()
@@ -158,9 +170,11 @@ local function handleSlashCommand(msg)
         ns.ui.Refresh(ns.stats.current)
     elseif cmd == "lock" then
         ns.db.locked = true
+        ns.ui.ApplyLayout()
         ns.Print("Window locked.")
     elseif cmd == "unlock" then
         ns.db.locked = false
+        ns.ui.ApplyLayout()
         ns.Print("Window unlocked. Drag the window to reposition.")
     elseif cmd == "scale" then
         local num = tonumber(arg)

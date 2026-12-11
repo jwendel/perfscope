@@ -1,7 +1,7 @@
 local addonName, ns = ...
 
 ns.name = addonName
-ns.version = "0.2.0"
+ns.version = "0.3.0"
 ns.prefix = "IPStats"
 
 local getAddOnMetadata = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
@@ -14,21 +14,22 @@ end
 
 -- Default persistent configuration stored in IPStatsDB.
 ns.DEFAULTS = {
-    schemaVersion = 2,
+    schemaVersion = 3,
     enabled = true,
     locked = false,
     visible = true,
+    compact = false,
     scale = 1.0,
-    bgAlpha = 0.78,
+    bgAlpha = 0.84,
     sampleInterval = 1.0,      -- seconds between network/memory/graph samples
     freezeThresholdMs = 250,   -- frame delta >= this counts as a freeze
     stutterThresholdMs = 100,  -- frame delta >= this counts as a stutter
     pingSpikeDeltaMs = 80,     -- world ping jump >= this logs a spike
     pingSpikeAbsMs = 200,      -- world ping >= this logs a spike
     probe = {
-        mode = "passive",      -- passive (default) | native (auto if GetNetStats returns 5th val)
-        windowSize = 60,       -- rolling 60s window for passive loss/instability estimate
-        timeout = 4.0,         -- timeout for manual /ipstats probe test
+        mode = "passive",
+        windowSize = 60,
+        timeout = 4.0,
     },
     recorder = {
         enabled = true,
@@ -50,7 +51,7 @@ ns.DEFAULTS = {
         fps = true,
         ping = true,
         frametime = true,
-        bandwidth = true,
+        bandwidth = false,
         cpu = true,
         memory = false,
     },
@@ -119,7 +120,6 @@ function ns.NewRingBuffer(capacity)
             end
         end,
         Get = function(self, index)
-            -- index 1 = oldest, index self.count = newest
             if index < 1 or index > self.count then
                 return nil
             end
@@ -162,24 +162,31 @@ eventFrame:SetScript("OnEvent", function(_, eventName, ...)
 end)
 
 local function migrateDB(db)
-    if (db.schemaVersion or 1) < 2 then
-        -- v0.1 -> v0.2: enable new graphs and switch probe default to passive
+    local ver = db.schemaVersion or 1
+    if ver < 2 then
         db.graphs = db.graphs or {}
         if db.graphs.frametime == nil then db.graphs.frametime = true end
-        if db.graphs.bandwidth == nil then db.graphs.bandwidth = true end
         if db.graphs.cpu == nil then db.graphs.cpu = true end
         if db.graphs.memory == nil then db.graphs.memory = false end
         db.probe = db.probe or {}
         db.probe.mode = "passive"
         db.probe.windowSize = 60
-        db.schemaVersion = 2
+    end
+    if ver < 3 then
+        if db.compact == nil then db.compact = false end
+        if db.bgAlpha == nil or db.bgAlpha < 0.8 then db.bgAlpha = 0.84 end
+        db.graphs = db.graphs or {}
+        if db.graphs.bandwidth == nil then db.graphs.bandwidth = false end
+        db.schemaVersion = 3
     end
 end
 
 function ns.ResetConfig()
     local sessions = IPStatsDB and IPStatsDB.sessions or {}
+    local audit = IPStatsDB and IPStatsDB.apiAudit or nil
     IPStatsDB = ns.CopyDefaults(ns.DEFAULTS, {})
     IPStatsDB.sessions = sessions
+    IPStatsDB.apiAudit = audit
     ns.db = IPStatsDB
     ns.FireCallback("CONFIG_RESET")
 end

@@ -1,0 +1,708 @@
+local addonName, ns = ...
+
+local Dashboard = {}
+ns.dashboard = Dashboard
+
+local WIN_W = 556
+local WIN_H = 436
+local PAD = 10
+local HEADER_H = 28
+local TAB_H = 24
+
+local frame = nil
+local activeTab = "overview"
+local tabButtons = {}
+local tabPanels = {}
+local overviewCharts = {}
+local envLines = {}
+local cpuBars = {}
+local memBars = {}
+local sessionButtons = {}
+local selectedSessionIdx = nil
+local sessionDetailTitle, sessionSummaryText, sessionEventsText = nil, nil, nil
+local settingsChecks = {}
+local scaleValText, alphaValText, auditText = nil, nil, nil
+
+local function formatDuration(sec)
+    sec = math.max(0, math.floor(sec or 0))
+    local h = math.floor(sec / 3600)
+    local m = math.floor((sec % 3600) / 60)
+    local s = sec % 60
+    if h > 0 then
+        return string.format("%dh %02dm", h, m)
+    elseif m > 0 then
+        return string.format("%dm %02ds", m, s)
+    end
+    return string.format("%ds", s)
+end
+
+local function createSectionCard(parent, width, height, title)
+    local Kit = ns.uiKit
+    local template = BackdropTemplateMixin and "BackdropTemplate" or nil
+    local box = CreateFrame("Frame", nil, parent, template)
+    box:SetSize(width, height)
+    Kit.ApplyFlatBackdrop(box, Kit.COLORS.card, Kit.COLORS.cardBorder)
+
+    if title then
+        local hdr = box:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        hdr:SetPoint("TOPLEFT", box, "TOPLEFT", 8, -6)
+        hdr:SetTextColor(Kit.COLORS.accent[1], Kit.COLORS.accent[2], Kit.COLORS.accent[3])
+        Kit.SetFontSize(hdr, 10, "")
+        hdr:SetText(title)
+        box.title = hdr
+    end
+    return box
+end
+
+local function createDetailsBar(parent, width, barColor)
+    local Kit = ns.uiKit
+    local row = CreateFrame("Frame", nil, parent)
+    row:SetSize(width, 20)
+
+    local bg = row:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints(row)
+    bg:SetColorTexture(0.04, 0.055, 0.08, 0.90)
+
+    local fill = row:CreateTexture(nil, "ARTWORK")
+    fill:SetPoint("TOPLEFT", row, "TOPLEFT", 1, -1)
+    fill:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 1, 1)
+    fill:SetWidth(2)
+    fill:SetColorTexture(barColor[1], barColor[2], barColor[3], 0.42)
+    row.fill = fill
+
+    local edge = row:CreateTexture(nil, "ARTWORK", nil, 1)
+    edge:SetPoint("TOPLEFT", fill, "TOPRIGHT", -2, 0)
+    edge:SetPoint("BOTTOMLEFT", fill, "BOTTOMRIGHT", -2, 0)
+    edge:SetWidth(2)
+    edge:SetColorTexture(barColor[1], barColor[2], barColor[3], 0.95)
+    row.edge = edge
+
+    local left = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    left:SetPoint("LEFT", row, "LEFT", 6, 0)
+    left:SetJustifyH("LEFT")
+    left:SetWidth(width - 96)
+    left:SetWordWrap(false)
+    Kit.SetFontSize(left, 10, "")
+    row.left = left
+
+    local right = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    right:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+    right:SetJustifyH("RIGHT")
+    Kit.SetFontSize(right, 9.5, "")
+    row.right = right
+
+    row.maxW = width - 2
+    return row
+end
+
+local function refreshOverview()
+    local Kit = ns.uiKit
+    local cur = ns.stats.current
+    local env = ns.stats.environment or {}
+
+    Kit.UpdateAreaChart(overviewCharts.fps, ns.stats.history.fps, Kit.SCALE_STEPS.fps, Kit.FpsColor, function(lo, nowVal, hi)
+        return string.format("min %.0f  now %.0f  max %.0f  (1%%L %.0f)", lo, nowVal, hi, cur.fps1Low)
+    end)
+    Kit.UpdateAreaChart(overviewCharts.ping, ns.stats.history.worldPing, Kit.SCALE_STEPS.ping, Kit.PingColor, function(lo, nowVal, hi)
+        return string.format("H:%d  W:%d  max %.0f ms", cur.homePing, nowVal, hi)
+    end)
+    Kit.UpdateAreaChart(overviewCharts.frametime, ns.stats.history.frameMs, Kit.SCALE_STEPS.frametime, Kit.FrameTimeColor, function(_, nowVal, hi)
+        return string.format("avg %.1f  p99 %.1f  pk %.1f ms", cur.avgFrameMs, cur.p99FrameMs, hi)
+    end)
+    Kit.UpdateAreaChart(overviewCharts.cpu, ns.stats.history.addonCpuMs, Kit.SCALE_STEPS.cpu, Kit.CpuColor, function(_, nowVal, hi)
+        return string.format("add %.2f  app %.1f  pk %.1f ms", nowVal, cur.appCpuMs or 0, hi)
+    end, ns.stats.history.appCpuMs)
+
+    local probe = ns.probe and ns.probe.GetState() or nil
+    local leftSpec = table.concat({
+        string.format("|cff8fa2b8Client:|r %s (%s)  |cff8fa2b8IF:|r %s", tostring(env.clientVersion or "?"), tostring(env.buildNumber or "?"), tostring(env.interfaceVersion or "?")),
+        string.format("|cff8fa2b8Region / Realm:|r %s / %s", tostring(env.region or "?"), tostring(env.realm or "?")),
+        string.format("|cff8fa2b8Graphics:|r %s  |  %s  |  Scale %s", tostring(env.gxApi or "?"), tostring(env.physicalRes or "?"), tostring(env.renderScale or "1")),
+        string.format("|cff8fa2b8GPU:|r %s", tostring(env.gxAdapter or "System Default")),
+        string.format("|cff8fa2b8Frame Cap / VSync:|r maxFPS=%s  bg=%s  vsync=%s", tostring(env.maxFPS or "0"), tostring(env.maxFPSBk or "0"), tostring(env.vsync or "?")),
+    }, "\n")
+
+    local rightSpec = table.concat({
+        string.format("|cff8fa2b8Zone:|r %s (%s)", tostring(cur.zone or "?"), tostring(cur.instanceType or "none")),
+        string.format("|cff8fa2b8Context:|r %s  |  Group %d  |  AddOns %s/%s", cur.inCombat and "In Combat" or "Out of Combat", cur.groupSize or 1, tostring(env.loadedAddOns or "?"), tostring(env.totalAddOns or "?")),
+        string.format("|cff8fa2b8Network:|r %s/%s  |  Nagle=%s  |  SQW=%s", cur.homeIpType, cur.worldIpType, env.disableServerNagle == "1" and "Off" or "On", tostring(env.spellQueueWindow or "?")),
+        string.format("|cff8fa2b8Bandwidth:|r %.2f in / %.2f out KB/s", cur.bwIn, cur.bwOut),
+        string.format("|cff8fa2b8Net Health:|r %.1f%% [%s]  |  Frz %d  Stut %d  Spk %d", probe and probe.lossPct or 0, probe and probe.health or "Good", cur.freezeCount, cur.stutterCount, cur.pingSpikeCount),
+    }, "\n")
+
+    envLines.left:SetText(leftSpec)
+    envLines.right:SetText(rightSpec)
+end
+
+local function refreshAddons()
+    local Kit = ns.uiKit
+    local cur = ns.stats.current
+
+    local topCpu = cur.topCpuAddons or {}
+    local maxCpu = (topCpu[1] and topCpu[1].ms) or 1
+    if maxCpu <= 0 then maxCpu = 1 end
+
+    for i = 1, 10 do
+        local row = cpuBars[i]
+        local item = topCpu[i]
+        if item then
+            local ratio = math.min(1, math.max(0.03, item.ms / maxCpu))
+            row.fill:SetWidth(math.max(2, math.floor(ratio * row.maxW)))
+            row.left:SetText(string.format("%d. %s", i, item.name))
+            row.right:SetText(string.format("%.2f ms (pk %s)", item.ms, item.peakMs and string.format("%.1f", item.peakMs) or "-"))
+            row:Show()
+        else
+            row:Hide()
+        end
+    end
+
+    local topMem = cur.topMemAddons or {}
+    local maxMem = (topMem[1] and topMem[1].kb) or 1
+    if maxMem <= 0 then maxMem = 1 end
+
+    for i = 1, 10 do
+        local row = memBars[i]
+        local item = topMem[i]
+        if item then
+            local ratio = math.min(1, math.max(0.03, item.kb / maxMem))
+            row.fill:SetWidth(math.max(2, math.floor(ratio * row.maxW)))
+            row.left:SetText(string.format("%d. %s", i, item.name))
+            row.right:SetText(Kit.FormatMemory(item.kb))
+            row:Show()
+        else
+            row:Hide()
+        end
+    end
+end
+
+local function refreshSessionDetail()
+    local Kit = ns.uiKit
+    local sessions = (ns.db and ns.db.sessions) or {}
+    local sess = selectedSessionIdx and sessions[selectedSessionIdx] or nil
+    if not sess then
+        sessionDetailTitle:SetText("No session selected")
+        sessionSummaryText:SetText("Start playing with recording enabled to capture session stats.")
+        sessionEventsText:SetText("")
+        return
+    end
+
+    local active = ns.recorder and ns.recorder.GetActiveSession()
+    local isLive = (sess == active)
+    local dur = (sess.endedAt or sess.startedAt or 0) - (sess.startedAt or 0)
+    local ts = sess.startedAt and date("%Y-%m-%d %H:%M", sess.startedAt) or "?"
+    sessionDetailTitle:SetText(string.format(
+        "%s%s - %s (%s)  [%s]",
+        isLive and "|cff42e080[LIVE]|r " or "",
+        tostring(sess.character or "?"),
+        tostring(sess.startZone or "?"),
+        formatDuration(dur),
+        ts
+    ))
+
+    local s = sess.summary or {}
+    local n = math.max(1, s.sampleCount or 0)
+    local avgFps = (s.fpsSum or 0) / n
+    local avgWorld = (s.worldPingSum or 0) / n
+    local avgHome = (s.homePingSum or 0) / n
+
+    local lines = {
+        string.format("|cff8fa2b8FPS (min / avg / max):|r  %s / %.1f / %s   |cff8fa2b81%%L min:|r %s", tostring(s.fpsMin or "-"), avgFps, tostring(s.fpsMax or "-"), tostring(s.fps1LowMin or "-")),
+        string.format("|cff8fa2b8Frame Peak / Freezes / Stutters:|r  %s ms  /  %d  /  %d", tostring(s.frameMsMax or 0), s.freezeCount or 0, s.stutterCount or 0),
+        string.format("|cff8fa2b8World Ping (min / avg / max):|r  %s / %.0f / %s ms  (Home avg %.0f)", tostring(s.worldPingMin or "-"), avgWorld, tostring(s.worldPingMax or "-"), avgHome),
+        string.format("|cff8fa2b8Max Jitter / Ping Spikes / Max Loss:|r  %s ms  /  %d  /  %s%%", tostring(s.jitterMax or 0), s.pingSpikeCount or 0, tostring(s.lossMaxPct or 0)),
+        string.format("|cff8fa2b8Max BW In / Out:|r  %s / %s KB/s   |cff8fa2b8Stalls:|r %d", tostring(s.bwInMax or 0), tostring(s.bwOutMax or 0), s.bwStallTicks or 0),
+        string.format("|cff8fa2b8Peak CPU Add / App:|r  %s / %s ms   |cff8fa2b8Peak Mem:|r %s", tostring(s.addonCpuMaxMs or 0), tostring(s.appCpuMaxMs or 0), Kit.FormatMemory(s.memMaxKB or 0)),
+        string.format("|cff8fa2b8Samples / Events:|r  %d samples, %d anomaly events", sess.samples and #sess.samples or 0, sess.events and #sess.events or 0),
+    }
+    sessionSummaryText:SetText(table.concat(lines, "\n"))
+
+    local evs = sess.events or {}
+    if #evs == 0 then
+        sessionEventsText:SetText("|cff6c7a8cNo freezes, ping spikes, or zone transitions recorded in this session.|r")
+    else
+        local evLines = {}
+        local startIdx = math.max(1, #evs - 9)
+        for i = #evs, startIdx, -1 do
+            local ev = evs[i]
+            local detailStr = ""
+            if type(ev.detail) == "table" then
+                if ev.detail.ms then detailStr = string.format("%.0f ms", ev.detail.ms)
+                elseif ev.detail.worldPing then detailStr = string.format("%d ms (from %d)", ev.detail.worldPing, ev.detail.prevPing or 0)
+                elseif ev.detail.zone then detailStr = tostring(ev.detail.zone) end
+            end
+            table.insert(evLines, string.format("|cff6b7d94[+%s]|r |cff4fc3f7%s|r  %s", formatDuration(ev.t), tostring(ev.kind), detailStr))
+        end
+        sessionEventsText:SetText(table.concat(evLines, "\n"))
+    end
+end
+
+local function refreshSessions()
+    local sessions = (ns.db and ns.db.sessions) or {}
+    local active = ns.recorder and ns.recorder.GetActiveSession()
+    local count = #sessions
+
+    if not selectedSessionIdx or not sessions[selectedSessionIdx] then
+        selectedSessionIdx = count > 0 and count or nil
+    end
+
+    for slot = 1, 11 do
+        local btn = sessionButtons[slot]
+        local idx = count - (slot - 1)
+        local sess = idx >= 1 and sessions[idx] or nil
+        if sess then
+            local dur = (sess.endedAt or sess.startedAt or 0) - (sess.startedAt or 0)
+            local ts = sess.startedAt and date("%m/%d %H:%M", sess.startedAt) or "?"
+            local liveTag = (sess == active) and "|cff42e080*|r " or ""
+            btn.label:SetText(string.format("%s%s  %s (%s)", liveTag, ts, tostring(sess.startZone or "?"):sub(1, 13), formatDuration(dur)))
+            btn.sessionIdx = idx
+            btn:SetActive(idx == selectedSessionIdx)
+            btn:Show()
+        else
+            btn:Hide()
+        end
+    end
+
+    refreshSessionDetail()
+end
+
+local function refreshSettingsAndAudit()
+    if not ns.db then return end
+    for _, item in ipairs(settingsChecks) do
+        item.btn:SetActive(item.getter())
+        item.btn.label:SetText(item.getter() and "ON" or "OFF")
+    end
+    scaleValText:SetText(string.format("%.2fx", ns.db.scale or 1.0))
+    alphaValText:SetText(string.format("%d%%", math.floor((ns.db.bgAlpha or 0.84) * 100 + 0.5)))
+
+    local audit = (ns.stats and ns.stats.apiAudit) or (ns.db and ns.db.apiAudit) or {}
+    local metrics = {}
+    for k in pairs(audit.addOnProfilerMetrics or {}) do
+        table.insert(metrics, k)
+    end
+    table.sort(metrics)
+
+    local lines = {
+        string.format("|cff8fa2b8GetNetStats() returns:|r %s values", tostring(audit.getNetStatsCount or "?")),
+        string.format("|cff8fa2b8GetNetIpTypes():|r %s", tostring(audit.hasGetNetIpTypes)),
+        string.format("|cff8fa2b8Streaming APIs:|r AvailBW=%s  DlPct=%s  BgLoad=%s", tostring(audit.hasGetAvailableBandwidth), tostring(audit.hasGetDownloadedPercentage), tostring(audit.hasGetBackgroundLoadingStatus)),
+        string.format("|cff8fa2b8C_AddOnProfiler:|r present=%s  enabled=%s", tostring(audit.hasAddOnProfiler), tostring(audit.addOnProfilerEnabled)),
+        string.format("|cff8fa2b8Profiler Metrics (%d):|r", #metrics),
+        #metrics > 0 and table.concat(metrics, ", ") or "(none)",
+    }
+    auditText:SetText(table.concat(lines, "\n"))
+end
+
+local function selectTab(name)
+    activeTab = name
+    for key, btn in pairs(tabButtons) do
+        btn:SetActive(key == name)
+    end
+    for key, panel in pairs(tabPanels) do
+        if key == name then
+            panel:Show()
+        else
+            panel:Hide()
+        end
+    end
+    Dashboard.Refresh()
+end
+
+function Dashboard.Refresh()
+    if not frame or not frame:IsShown() then
+        return
+    end
+    if activeTab == "overview" then
+        refreshOverview()
+    elseif activeTab == "addons" then
+        refreshAddons()
+    elseif activeTab == "sessions" then
+        refreshSessions()
+    elseif activeTab == "settings" then
+        refreshSettingsAndAudit()
+    end
+end
+
+local function buildDashboard()
+    if frame then
+        return
+    end
+    local Kit = ns.uiKit
+    local template = BackdropTemplateMixin and "BackdropTemplate" or nil
+
+    frame = CreateFrame("Frame", "IPStatsDashboardFrame", UIParent, template)
+    frame:SetSize(WIN_W, WIN_H)
+    frame:SetPoint("CENTER", UIParent, "CENTER", 0, 20)
+    frame:SetFrameStrata("DIALOG")
+    frame:SetClampedToScreen(true)
+    frame:SetMovable(true)
+    frame:EnableMouse(true)
+    frame:RegisterForDrag("LeftButton")
+    frame:SetScript("OnDragStart", frame.StartMoving)
+    frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
+    Kit.ApplyFlatBackdrop(frame, Kit.COLORS.bg, Kit.COLORS.border, 0.94)
+    frame:Hide()
+
+    if UISpecialFrames then
+        table.insert(UISpecialFrames, "IPStatsDashboardFrame")
+    end
+
+    -- Header bar
+    local hdr = CreateFrame("Frame", nil, frame)
+    hdr:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -1)
+    hdr:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -1, -1)
+    hdr:SetHeight(HEADER_H)
+    local hBg = hdr:CreateTexture(nil, "BACKGROUND")
+    hBg:SetAllPoints(hdr)
+    hBg:SetColorTexture(unpack(Kit.COLORS.header))
+    local hLine = hdr:CreateTexture(nil, "ARTWORK")
+    hLine:SetPoint("BOTTOMLEFT", hdr, "BOTTOMLEFT", 0, 0)
+    hLine:SetPoint("BOTTOMRIGHT", hdr, "BOTTOMRIGHT", 0, 0)
+    hLine:SetHeight(1)
+    hLine:SetColorTexture(unpack(Kit.COLORS.hairline))
+
+    local pip = hdr:CreateTexture(nil, "ARTWORK")
+    pip:SetPoint("LEFT", hdr, "LEFT", 10, 0)
+    pip:SetSize(3, 14)
+    pip:SetColorTexture(unpack(Kit.COLORS.accent))
+
+    local title = hdr:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("LEFT", pip, "RIGHT", 7, 0)
+    title:SetTextColor(Kit.COLORS.text[1], Kit.COLORS.text[2], Kit.COLORS.text[3])
+    title:SetText("IPStats Analytics Dashboard")
+
+    local ver = hdr:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    ver:SetPoint("LEFT", title, "RIGHT", 8, 0)
+    ver:SetTextColor(Kit.COLORS.muted[1], Kit.COLORS.muted[2], Kit.COLORS.muted[3])
+    ver:SetText("v" .. ns.version)
+
+    local close = Kit.CreateButton(hdr, 22, 18, "x", function() frame:Hide() end, "Close Dashboard")
+    close:SetPoint("RIGHT", hdr, "RIGHT", -6, 0)
+
+    -- Tab bar
+    local tabs = {
+        { key = "overview", label = "Overview" },
+        { key = "addons",   label = "Top Addons" },
+        { key = "sessions", label = "Sessions" },
+        { key = "settings", label = "Settings & API" },
+    }
+    local innerW = WIN_W - (PAD * 2)
+    local tabW = math.floor((innerW - (6 * (#tabs - 1))) / #tabs)
+    for i, t in ipairs(tabs) do
+        local key = t.key
+        local btn = Kit.CreateButton(frame, tabW, TAB_H, t.label, function() selectTab(key) end)
+        btn:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD + (i - 1) * (tabW + 6), -(HEADER_H + 8))
+        tabButtons[key] = btn
+
+        local panel = CreateFrame("Frame", nil, frame)
+        panel:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -(HEADER_H + TAB_H + 16))
+        panel:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -PAD, PAD)
+        panel:Hide()
+        tabPanels[key] = panel
+    end
+
+    -- ------------------------------------------------------------------------
+    -- TAB 1: OVERVIEW
+    -- ------------------------------------------------------------------------
+    do
+        local p = tabPanels.overview
+        local chartW = math.floor((innerW - 10) / 2)
+        local chartH = 54
+
+        overviewCharts.fps = Kit.CreateAreaChart(p, chartW, chartH, "FPS (60s)", 60, false)
+        overviewCharts.fps:SetPoint("TOPLEFT", p, "TOPLEFT", 0, 0)
+
+        overviewCharts.ping = Kit.CreateAreaChart(p, chartW, chartH, "World Ping (ms)", 60, false)
+        overviewCharts.ping:SetPoint("TOPLEFT", overviewCharts.fps, "TOPRIGHT", 10, 0)
+
+        overviewCharts.frametime = Kit.CreateAreaChart(p, chartW, chartH, "Frame Time Peak (ms)", 60, false)
+        overviewCharts.frametime:SetPoint("TOPLEFT", overviewCharts.fps, "BOTTOMLEFT", 0, -10)
+
+        overviewCharts.cpu = Kit.CreateAreaChart(p, chartW, chartH, "CPU Addons / App (ms)", 60, true)
+        overviewCharts.cpu:SetPoint("TOPLEFT", overviewCharts.frametime, "TOPRIGHT", 10, 0)
+
+        local specBox = createSectionCard(p, innerW, 134, "Client, Hardware & Network Context")
+        specBox:SetPoint("BOTTOMLEFT", p, "BOTTOMLEFT", 0, 0)
+
+        local halfW = math.floor((innerW - 24) / 2)
+        local leftFs = specBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        leftFs:SetPoint("TOPLEFT", specBox, "TOPLEFT", 10, -24)
+        leftFs:SetWidth(halfW)
+        leftFs:SetJustifyH("LEFT")
+        leftFs:SetSpacing(5)
+        Kit.SetFontSize(leftFs, 10, "")
+
+        local rightFs = specBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        rightFs:SetPoint("TOPLEFT", leftFs, "TOPRIGHT", 10, 0)
+        rightFs:SetWidth(halfW)
+        rightFs:SetJustifyH("LEFT")
+        rightFs:SetSpacing(5)
+        Kit.SetFontSize(rightFs, 10, "")
+
+        envLines.left = leftFs
+        envLines.right = rightFs
+    end
+
+    -- ------------------------------------------------------------------------
+    -- TAB 2: TOP ADDONS
+    -- ------------------------------------------------------------------------
+    do
+        local p = tabPanels.addons
+        local colW = math.floor((innerW - 10) / 2)
+
+        local cpuCard = createSectionCard(p, colW, 318, "Top 10 Addons by CPU (C_AddOnProfiler)")
+        cpuCard:SetPoint("TOPLEFT", p, "TOPLEFT", 0, 0)
+
+        local memCard = createSectionCard(p, colW, 318, "Top 10 Addons by Memory")
+        memCard:SetPoint("TOPLEFT", cpuCard, "TOPRIGHT", 10, 0)
+
+        for i = 1, 10 do
+            local cb = createDetailsBar(cpuCard, colW - 14, Kit.COLORS.good)
+            cb:SetPoint("TOPLEFT", cpuCard, "TOPLEFT", 7, -24 - (i - 1) * 28)
+            cpuBars[i] = cb
+
+            local mb = createDetailsBar(memCard, colW - 14, Kit.COLORS.accent)
+            mb:SetPoint("TOPLEFT", memCard, "TOPLEFT", 7, -24 - (i - 1) * 28)
+            memBars[i] = mb
+        end
+
+        local refreshBtn = Kit.CreateButton(p, 110, 22, "Refresh Now", function()
+            ns.stats.RefreshAddonBreakdown()
+            refreshAddons()
+        end)
+        refreshBtn:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", 0, 0)
+    end
+
+    -- ------------------------------------------------------------------------
+    -- TAB 3: RECORDED SESSIONS
+    -- ------------------------------------------------------------------------
+    do
+        local p = tabPanels.sessions
+        local listW = 196
+        local detailW = innerW - listW - 10
+
+        local listBox = createSectionCard(p, listW, 314, "Saved Sessions (Newest First)")
+        listBox:SetPoint("TOPLEFT", p, "TOPLEFT", 0, 0)
+
+        for i = 1, 11 do
+            local btn = Kit.CreateButton(listBox, listW - 12, 22, "", function(self)
+                selectedSessionIdx = self.sessionIdx
+                refreshSessions()
+            end)
+            btn:SetPoint("TOPLEFT", listBox, "TOPLEFT", 6, -24 - (i - 1) * 25)
+            btn.label:ClearAllPoints()
+            btn.label:SetPoint("LEFT", btn, "LEFT", 6, 0)
+            btn.label:SetWidth(listW - 24)
+            btn.label:SetWordWrap(false)
+            btn.label:SetJustifyH("LEFT")
+            Kit.SetFontSize(btn.label, 9.5, "")
+            btn:Hide()
+            sessionButtons[i] = btn
+        end
+
+        local detailBox = createSectionCard(p, detailW, 314, nil)
+        detailBox:SetPoint("TOPLEFT", listBox, "TOPRIGHT", 10, 0)
+
+        sessionDetailTitle = detailBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        sessionDetailTitle:SetPoint("TOPLEFT", detailBox, "TOPLEFT", 10, -8)
+        sessionDetailTitle:SetWidth(detailW - 20)
+        sessionDetailTitle:SetJustifyH("LEFT")
+        Kit.SetFontSize(sessionDetailTitle, 10.5, "")
+
+        sessionSummaryText = detailBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        sessionSummaryText:SetPoint("TOPLEFT", sessionDetailTitle, "BOTTOMLEFT", 0, -8)
+        sessionSummaryText:SetWidth(detailW - 20)
+        sessionSummaryText:SetJustifyH("LEFT")
+        sessionSummaryText:SetSpacing(4)
+        Kit.SetFontSize(sessionSummaryText, 10, "")
+
+        local evTitle = detailBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        evTitle:SetPoint("TOPLEFT", detailBox, "TOPLEFT", 10, -162)
+        evTitle:SetTextColor(Kit.COLORS.accent[1], Kit.COLORS.accent[2], Kit.COLORS.accent[3])
+        Kit.SetFontSize(evTitle, 10, "")
+        evTitle:SetText("Recent Events (Freezes / Ping Spikes / Zones)")
+
+        sessionEventsText = detailBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        sessionEventsText:SetPoint("TOPLEFT", evTitle, "BOTTOMLEFT", 0, -6)
+        sessionEventsText:SetWidth(detailW - 20)
+        sessionEventsText:SetJustifyH("LEFT")
+        sessionEventsText:SetSpacing(3)
+        Kit.SetFontSize(sessionEventsText, 9.5, "")
+
+        local startBtn = Kit.CreateButton(p, 120, 22, "Start New Session", function()
+            ns.recorder.StartSession()
+            selectedSessionIdx = #ns.db.sessions
+            ns.ui.Refresh(ns.stats.current)
+            refreshSessions()
+        end)
+        startBtn:SetPoint("BOTTOMLEFT", p, "BOTTOMLEFT", 0, 0)
+
+        local stopBtn = Kit.CreateButton(p, 110, 22, "Stop Recording", function()
+            ns.recorder.StopSession()
+            ns.ui.Refresh(ns.stats.current)
+            refreshSessions()
+        end)
+        stopBtn:SetPoint("LEFT", startBtn, "RIGHT", 6, 0)
+
+        local clearBtn = Kit.CreateButton(p, 115, 22, "Clear All Sessions", function()
+            ns.recorder.ClearSessions()
+            selectedSessionIdx = nil
+            refreshSessions()
+            ns.Print("Cleared all saved sessions.")
+        end)
+        clearBtn:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", 0, 0)
+    end
+
+    -- ------------------------------------------------------------------------
+    -- TAB 4: SETTINGS & API AUDIT
+    -- ------------------------------------------------------------------------
+    do
+        local p = tabPanels.settings
+        local leftW = 248
+        local rightW = innerW - leftW - 10
+
+        local cfgBox = createSectionCard(p, leftW, 344, "HUD & Recording Settings")
+        cfgBox:SetPoint("TOPLEFT", p, "TOPLEFT", 0, 0)
+
+        local function addToggleRow(idx, label, getter, setter)
+            local y = -26 - (idx - 1) * 24
+            local fs = cfgBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            fs:SetPoint("TOPLEFT", cfgBox, "TOPLEFT", 10, y - 3)
+            fs:SetTextColor(Kit.COLORS.text[1], Kit.COLORS.text[2], Kit.COLORS.text[3])
+            Kit.SetFontSize(fs, 10, "")
+            fs:SetText(label)
+
+            local btn = Kit.CreateButton(cfgBox, 46, 18, "ON", function()
+                setter(not getter())
+                ns.ui.ApplyLayout()
+                ns.ui.Refresh(ns.stats.current)
+                refreshSettingsAndAudit()
+            end)
+            btn:SetPoint("TOPRIGHT", cfgBox, "TOPRIGHT", -10, y)
+            table.insert(settingsChecks, { btn = btn, getter = getter })
+        end
+
+        addToggleRow(1, "Show HUD Overlay", function() return ns.db.visible end, function(v) ns.db.visible = v end)
+        addToggleRow(2, "Compact Strip Mode", function() return ns.db.compact end, function(v) ns.db.compact = v end)
+        addToggleRow(3, "Lock HUD Position", function() return ns.db.locked end, function(v) ns.db.locked = v end)
+        addToggleRow(4, "Record Sessions", function() return ns.db.recorder.enabled end, function(v)
+            if v then ns.recorder.StartSession() else ns.recorder.StopSession() end
+        end)
+        addToggleRow(5, "Graph: FPS", function() return ns.db.graphs.fps end, function(v) ns.db.graphs.fps = v end)
+        addToggleRow(6, "Graph: World Ping", function() return ns.db.graphs.ping end, function(v) ns.db.graphs.ping = v end)
+        addToggleRow(7, "Graph: Frame Time", function() return ns.db.graphs.frametime end, function(v) ns.db.graphs.frametime = v end)
+        addToggleRow(8, "Graph: Bandwidth In", function() return ns.db.graphs.bandwidth end, function(v) ns.db.graphs.bandwidth = v end)
+        addToggleRow(9, "Graph: CPU Add/App", function() return ns.db.graphs.cpu end, function(v) ns.db.graphs.cpu = v end)
+        addToggleRow(10, "Graph: Memory", function() return ns.db.graphs.memory end, function(v) ns.db.graphs.memory = v end)
+
+        -- Scale stepper
+        local scaleLbl = cfgBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        scaleLbl:SetPoint("TOPLEFT", cfgBox, "TOPLEFT", 10, -274)
+        Kit.SetFontSize(scaleLbl, 10, "")
+        scaleLbl:SetText("HUD Scale")
+
+        local scalePlus = Kit.CreateButton(cfgBox, 22, 18, "+", function()
+            ns.db.scale = math.min(2.0, math.floor((ns.db.scale + 0.05) * 100 + 0.5) / 100)
+            ns.ui.ApplyLayout()
+            refreshSettingsAndAudit()
+        end)
+        scalePlus:SetPoint("TOPRIGHT", cfgBox, "TOPRIGHT", -10, -271)
+
+        scaleValText = cfgBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        scaleValText:SetPoint("RIGHT", scalePlus, "LEFT", -6, 0)
+        Kit.SetFontSize(scaleValText, 10, "")
+
+        local scaleMinus = Kit.CreateButton(cfgBox, 22, 18, "-", function()
+            ns.db.scale = math.max(0.6, math.floor((ns.db.scale - 0.05) * 100 + 0.5) / 100)
+            ns.ui.ApplyLayout()
+            refreshSettingsAndAudit()
+        end)
+        scaleMinus:SetPoint("RIGHT", scaleValText, "LEFT", -6, 0)
+
+        -- Background opacity stepper
+        local alphaLbl = cfgBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        alphaLbl:SetPoint("TOPLEFT", cfgBox, "TOPLEFT", 10, -298)
+        Kit.SetFontSize(alphaLbl, 10, "")
+        alphaLbl:SetText("HUD Opacity")
+
+        local alphaPlus = Kit.CreateButton(cfgBox, 22, 18, "+", function()
+            ns.db.bgAlpha = math.min(1.0, math.floor((ns.db.bgAlpha + 0.05) * 100 + 0.5) / 100)
+            ns.ui.ApplyLayout()
+            refreshSettingsAndAudit()
+        end)
+        alphaPlus:SetPoint("TOPRIGHT", cfgBox, "TOPRIGHT", -10, -295)
+
+        alphaValText = cfgBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        alphaValText:SetPoint("RIGHT", alphaPlus, "LEFT", -6, 0)
+        Kit.SetFontSize(alphaValText, 10, "")
+
+        local alphaMinus = Kit.CreateButton(cfgBox, 22, 18, "-", function()
+            ns.db.bgAlpha = math.max(0.25, math.floor((ns.db.bgAlpha - 0.05) * 100 + 0.5) / 100)
+            ns.ui.ApplyLayout()
+            refreshSettingsAndAudit()
+        end)
+        alphaMinus:SetPoint("RIGHT", alphaValText, "LEFT", -6, 0)
+
+        local resetBtn = Kit.CreateButton(cfgBox, leftW - 20, 20, "Reset HUD Position & Defaults", function()
+            ns.ResetConfig()
+            ns.stats.ResetCounters()
+            ns.probe.Reset()
+            refreshSettingsAndAudit()
+        end)
+        resetBtn:SetPoint("BOTTOMLEFT", cfgBox, "BOTTOMLEFT", 10, 8)
+
+        -- Right column: Live API Audit & Diagnostics
+        local apiBox = createSectionCard(p, rightW, 344, "Live WoW Forever API Audit")
+        apiBox:SetPoint("TOPLEFT", cfgBox, "TOPRIGHT", 10, 0)
+
+        auditText = apiBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        auditText:SetPoint("TOPLEFT", apiBox, "TOPLEFT", 10, -26)
+        auditText:SetWidth(rightW - 20)
+        auditText:SetJustifyH("LEFT")
+        auditText:SetSpacing(5)
+        Kit.SetFontSize(auditText, 10, "")
+
+        local refreshAuditBtn = Kit.CreateButton(apiBox, 118, 22, "Run API Audit", function()
+            ns.stats.RunApiAudit()
+            refreshSettingsAndAudit()
+            ns.Print("Live API audit refreshed and saved to IPStatsDB.apiAudit.")
+        end)
+        refreshAuditBtn:SetPoint("BOTTOMLEFT", apiBox, "BOTTOMLEFT", 10, 10)
+
+        local whisperBtn = Kit.CreateButton(apiBox, 130, 22, "Test Whisper Probe", function()
+            ns.probe.RunWhisperTest()
+        end)
+        whisperBtn:SetPoint("BOTTOMRIGHT", apiBox, "BOTTOMRIGHT", -10, 10)
+    end
+
+    selectTab("overview")
+end
+
+function Dashboard.Show()
+    buildDashboard()
+    frame:Show()
+    Dashboard.Refresh()
+end
+
+function Dashboard.Hide()
+    if frame then
+        frame:Hide()
+    end
+end
+
+function Dashboard.Toggle()
+    buildDashboard()
+    if frame:IsShown() then
+        frame:Hide()
+    else
+        frame:Show()
+        Dashboard.Refresh()
+    end
+end
+
+ns.RegisterCallback("STATS_UPDATED", function()
+    if frame and frame:IsShown() then
+        if activeTab == "overview" or activeTab == "sessions" then
+            Dashboard.Refresh()
+        end
+    end
+end)

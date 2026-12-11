@@ -1,8 +1,12 @@
 ## Interface: 16001
 ## Title: IPStats
-## Notes: Real-time network, latency, packet-loss estimation, FPS, frame-time, freeze, and profiler monitor with scaled graphs and session recording for WoW Forever.
+## Notes: Modern network, latency, packet-loss estimation, FPS, frame-time, freeze, and profiler HUD + analytics dashboard for WoW Forever.
 ## Author: jwendel
-## Version: 0.2.0
+## Version: 0.3.0
+## IconTexture: Interface\Icons\Trade_Engineering
+## AddonCompartmentFunc: IPStats_OnAddonCompartmentClick
+## AddonCompartmentFuncOnEnter: IPStats_OnAddonCompartmentEnter
+## AddonCompartmentFuncOnLeave: IPStats_OnAddonCompartmentLeave
 ## SavedVariables: IPStatsDB
 
 Core.lua
@@ -10,4 +14,5 @@ Stats.lua
 Probe.lua
 Recorder.lua
 UI.lua
+Dashboard.lua
 Commands.lua

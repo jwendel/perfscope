@@ -3,24 +3,32 @@ local addonName, ns = ...
 local UI = {}
 ns.ui = UI
 
-local FRAME_WIDTH = 256
-local PADDING_X = 8
-local PADDING_Y = 7
-local ROW_HEIGHT = 15
-local AXIS_WIDTH = 28
-local GRAPH_HEIGHT = 28
-local GRAPH_HEADER_H = 13
-local GRAPH_BARS = 42
+-- Shared UI palette & reusable widget builders used by both UI.lua and Dashboard.lua.
+local Kit = {}
+ns.uiKit = Kit
 
-local mainFrame = nil
-local titleText = nil
-local recDot = nil
-local recText = nil
-local rows = {}
-local graphs = {}
+Kit.COLORS = {
+    bg         = { 0.055, 0.070, 0.100 },
+    border     = { 0.19,  0.25,  0.34, 0.92 },
+    header     = { 0.085, 0.112, 0.158, 0.96 },
+    hairline   = { 0.28,  0.70,  0.94, 0.42 },
+    card       = { 0.082, 0.104, 0.145, 0.90 },
+    cardBorder = { 0.16,  0.22,  0.30, 0.85 },
+    plotBg     = { 0.036, 0.048, 0.070, 0.96 },
+    plotBorder = { 0.17,  0.23,  0.32, 0.85 },
+    btnBg      = { 0.11,  0.145, 0.20, 0.90 },
+    btnHover   = { 0.18,  0.26,  0.37, 0.96 },
+    btnActive  = { 0.14,  0.32,  0.46, 0.96 },
+    accent     = { 0.30,  0.76,  0.98 },
+    good       = { 0.26,  0.88,  0.50 },
+    warn       = { 1.00,  0.78,  0.22 },
+    bad        = { 1.00,  0.33,  0.36 },
+    muted      = { 0.56,  0.64,  0.74 },
+    dim        = { 0.42,  0.49,  0.58 },
+    text       = { 0.90,  0.94,  0.98 },
+}
 
--- Snap graph Y-axis ceilings to clean, human-readable scale steps.
-local SCALE_STEPS = {
+Kit.SCALE_STEPS = {
     fps       = { 60, 120, 144, 165, 240, 360, 500 },
     ping      = { 50, 100, 150, 200, 300, 500, 1000, 2000 },
     frametime = { 16, 33, 50, 100, 250, 500, 1000 },
@@ -29,7 +37,85 @@ local SCALE_STEPS = {
     memory    = { 50, 100, 200, 300, 500, 750, 1000, 2000 },
 }
 
-local function snapCeiling(maxObserved, steps)
+function Kit.SetFontSize(fs, size, flags)
+    local fontPath = fs:GetFont()
+    if fontPath then
+        fs:SetFont(fontPath, size, flags or "")
+    end
+end
+
+function Kit.ApplyFlatBackdrop(frame, bgColor, borderColor, alphaOverride)
+    if not frame.SetBackdrop then
+        return
+    end
+    frame:SetBackdrop({
+        bgFile = "Interface\\Buttons\\WHITE8X8",
+        edgeFile = "Interface\\Buttons\\WHITE8X8",
+        tile = false,
+        edgeSize = 1,
+        insets = { left = 1, right = 1, top = 1, bottom = 1 },
+    })
+    local bg = bgColor or Kit.COLORS.bg
+    local bd = borderColor or Kit.COLORS.border
+    frame:SetBackdropColor(bg[1], bg[2], bg[3], alphaOverride or bg[4] or 0.85)
+    frame:SetBackdropBorderColor(bd[1], bd[2], bd[3], bd[4] or 0.90)
+end
+
+function Kit.CreateButton(parent, width, height, label, onClick, tooltipText)
+    local template = BackdropTemplateMixin and "BackdropTemplate" or nil
+    local btn = CreateFrame("Button", nil, parent, template)
+    btn:SetSize(width, height)
+    Kit.ApplyFlatBackdrop(btn, Kit.COLORS.btnBg, Kit.COLORS.cardBorder)
+
+    local fs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    fs:SetPoint("CENTER", btn, "CENTER", 0, 0)
+    fs:SetText(label)
+    fs:SetTextColor(Kit.COLORS.text[1], Kit.COLORS.text[2], Kit.COLORS.text[3])
+    Kit.SetFontSize(fs, 10, "")
+    btn.label = fs
+
+    btn:SetScript("OnEnter", function(self)
+        if not self.isActive then
+            Kit.ApplyFlatBackdrop(self, Kit.COLORS.btnHover, Kit.COLORS.accent)
+        end
+        if self.tooltipText then
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:ClearLines()
+            GameTooltip:AddLine(self.tooltipText, 0.9, 0.95, 1.0)
+            GameTooltip:Show()
+        end
+    end)
+    btn:SetScript("OnLeave", function(self)
+        if self.isActive then
+            Kit.ApplyFlatBackdrop(self, Kit.COLORS.btnActive, Kit.COLORS.accent)
+        else
+            Kit.ApplyFlatBackdrop(self, Kit.COLORS.btnBg, Kit.COLORS.cardBorder)
+        end
+        if GameTooltip:IsOwned(self) then
+            GameTooltip:Hide()
+        end
+    end)
+    btn.tooltipText = tooltipText
+
+    if onClick then
+        btn:SetScript("OnClick", onClick)
+    end
+
+    function btn:SetActive(active)
+        self.isActive = active and true or false
+        if self.isActive then
+            Kit.ApplyFlatBackdrop(self, Kit.COLORS.btnActive, Kit.COLORS.accent)
+            self.label:SetTextColor(1.0, 1.0, 1.0)
+        else
+            Kit.ApplyFlatBackdrop(self, Kit.COLORS.btnBg, Kit.COLORS.cardBorder)
+            self.label:SetTextColor(Kit.COLORS.muted[1], Kit.COLORS.muted[2], Kit.COLORS.muted[3])
+        end
+    end
+
+    return btn
+end
+
+function Kit.SnapCeiling(maxObserved, steps)
     for i = 1, #steps do
         if maxObserved <= steps[i] then
             return steps[i]
@@ -39,7 +125,7 @@ local function snapCeiling(maxObserved, steps)
     return math.ceil(maxObserved / top) * top
 end
 
-local function formatAxisTick(val)
+function Kit.FormatAxisTick(val)
     if val >= 1000 then
         return string.format("%.1fk", val / 1000)
     elseif val == math.floor(val) then
@@ -48,87 +134,7 @@ local function formatAxisTick(val)
     return string.format("%.1f", val)
 end
 
-local function fpsColor(fps)
-    if fps >= 60 then
-        return 0.30, 0.90, 0.45
-    elseif fps >= 30 then
-        return 1.00, 0.82, 0.25
-    else
-        return 1.00, 0.32, 0.32
-    end
-end
-
-local function pingColor(ms)
-    if ms <= 60 then
-        return 0.30, 0.90, 0.45
-    elseif ms <= 140 then
-        return 1.00, 0.82, 0.25
-    else
-        return 1.00, 0.32, 0.32
-    end
-end
-
-local function frameTimeColor(ms)
-    if ms <= 18 then
-        return 0.30, 0.90, 0.45
-    elseif ms <= 40 then
-        return 1.00, 0.82, 0.25
-    else
-        return 1.00, 0.32, 0.32
-    end
-end
-
-local function bwColor(kbps)
-    if kbps <= 0.01 then
-        return 0.65, 0.70, 0.78
-    elseif kbps <= 50 then
-        return 0.35, 0.78, 0.98
-    else
-        return 0.55, 0.88, 1.00
-    end
-end
-
-local function cpuColor(ms)
-    if ms < 3.0 then
-        return 0.30, 0.90, 0.45
-    elseif ms < 8.0 then
-        return 1.00, 0.82, 0.25
-    else
-        return 1.00, 0.32, 0.32
-    end
-end
-
-local function memColor(mb)
-    if mb < 250 then
-        return 0.58, 0.78, 0.98
-    elseif mb < 500 then
-        return 1.00, 0.82, 0.25
-    else
-        return 1.00, 0.32, 0.32
-    end
-end
-
-local function lossColor(pct)
-    if pct < 1.0 then
-        return 0.30, 0.90, 0.45
-    elseif pct < 5.0 then
-        return 1.00, 0.82, 0.25
-    else
-        return 1.00, 0.32, 0.32
-    end
-end
-
-local function freezeColor(count)
-    if count == 0 then
-        return 0.30, 0.90, 0.45
-    elseif count <= 3 then
-        return 1.00, 0.82, 0.25
-    else
-        return 1.00, 0.32, 0.32
-    end
-end
-
-local function formatMemory(kb)
+function Kit.FormatMemory(kb)
     if not kb or kb <= 0 then
         return "0 KB"
     end
@@ -138,131 +144,171 @@ local function formatMemory(kb)
     return string.format("%.0f KB", kb)
 end
 
-local function createRow(parent, label)
-    local row = CreateFrame("Frame", nil, parent)
-    row:SetSize(FRAME_WIDTH - (PADDING_X * 2), ROW_HEIGHT)
-
-    local lbl = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    lbl:SetPoint("LEFT", row, "LEFT", 0, 0)
-    lbl:SetTextColor(0.70, 0.76, 0.84)
-    lbl:SetText(label)
-
-    local val = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    val:SetPoint("RIGHT", row, "RIGHT", 0, 0)
-    val:SetJustifyH("RIGHT")
-    val:SetText("--")
-
-    row.label = lbl
-    row.value = val
-    return row
+function Kit.FpsColor(fps)
+    if fps >= 60 then return unpack(Kit.COLORS.good)
+    elseif fps >= 30 then return unpack(Kit.COLORS.warn)
+    else return unpack(Kit.COLORS.bad) end
 end
 
-local function setTinyFont(fs)
-    local fontPath = fs:GetFont()
-    if fontPath then
-        fs:SetFont(fontPath, 9, "")
-    end
+function Kit.PingColor(ms)
+    if ms <= 60 then return unpack(Kit.COLORS.good)
+    elseif ms <= 140 then return unpack(Kit.COLORS.warn)
+    else return unpack(Kit.COLORS.bad) end
 end
 
-local function createScaledGraph(parent, title, dualLayer)
-    local totalW = FRAME_WIDTH - (PADDING_X * 2)
+function Kit.FrameTimeColor(ms)
+    if ms <= 18 then return unpack(Kit.COLORS.good)
+    elseif ms <= 40 then return unpack(Kit.COLORS.warn)
+    else return unpack(Kit.COLORS.bad) end
+end
+
+function Kit.BwColor(kbps)
+    if kbps <= 0.01 then return 0.55, 0.62, 0.72
+    else return unpack(Kit.COLORS.accent) end
+end
+
+function Kit.CpuColor(ms)
+    if ms < 3.0 then return unpack(Kit.COLORS.good)
+    elseif ms < 8.0 then return unpack(Kit.COLORS.warn)
+    else return unpack(Kit.COLORS.bad) end
+end
+
+function Kit.MemColor(mb)
+    if mb < 250 then return 0.45, 0.76, 0.98
+    elseif mb < 500 then return unpack(Kit.COLORS.warn)
+    else return unpack(Kit.COLORS.bad) end
+end
+
+function Kit.LossColor(pct)
+    if pct < 1.0 then return unpack(Kit.COLORS.good)
+    elseif pct < 5.0 then return unpack(Kit.COLORS.warn)
+    else return unpack(Kit.COLORS.bad) end
+end
+
+-- High-resolution 60-sample continuous filled-area + bright top-cap sparkline chart.
+function Kit.CreateAreaChart(parent, totalW, plotH, title, numCols, dualLayer)
+    local axisW = 30
+    local headerH = 14
+    local cols = numCols or 60
+
     local container = CreateFrame("Frame", nil, parent)
-    container:SetSize(totalW, GRAPH_HEADER_H + GRAPH_HEIGHT + 2)
+    container:SetSize(totalW, headerH + plotH + 2)
 
     local header = container:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     header:SetPoint("TOPLEFT", container, "TOPLEFT", 0, 0)
-    header:SetTextColor(0.68, 0.74, 0.82)
+    header:SetTextColor(Kit.COLORS.text[1], Kit.COLORS.text[2], Kit.COLORS.text[3])
+    Kit.SetFontSize(header, 10, "")
     header:SetText(title)
     container.header = header
 
     local summary = container:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     summary:SetPoint("TOPRIGHT", container, "TOPRIGHT", 0, 0)
     summary:SetJustifyH("RIGHT")
-    summary:SetTextColor(0.55, 0.65, 0.76)
+    summary:SetTextColor(Kit.COLORS.muted[1], Kit.COLORS.muted[2], Kit.COLORS.muted[3])
+    Kit.SetFontSize(summary, 9, "")
     summary:SetText("--")
-    setTinyFont(summary)
     container.summary = summary
 
-    -- Plot area sits to the right of the Y-axis scale gutter.
-    local plotW = totalW - AXIS_WIDTH - 2
+    local plotW = totalW - axisW - 2
     local plot = CreateFrame("Frame", nil, container)
-    plot:SetPoint("TOPLEFT", container, "TOPLEFT", AXIS_WIDTH + 2, -GRAPH_HEADER_H)
-    plot:SetSize(plotW, GRAPH_HEIGHT)
+    plot:SetPoint("TOPLEFT", container, "TOPLEFT", axisW + 2, -headerH)
+    plot:SetSize(plotW, plotH)
 
     local border = plot:CreateTexture(nil, "BACKGROUND")
     border:SetAllPoints(plot)
-    border:SetColorTexture(0.20, 0.26, 0.36, 0.70)
+    border:SetColorTexture(unpack(Kit.COLORS.plotBorder))
 
     local bg = plot:CreateTexture(nil, "BORDER")
     bg:SetPoint("TOPLEFT", plot, "TOPLEFT", 1, -1)
     bg:SetPoint("BOTTOMRIGHT", plot, "BOTTOMRIGHT", -1, 1)
-    bg:SetColorTexture(0.04, 0.06, 0.09, 0.90)
+    bg:SetColorTexture(unpack(Kit.COLORS.plotBg))
 
-    -- Subtle 50% horizontal reference line
-    local midLine = plot:CreateTexture(nil, "ARTWORK")
-    midLine:SetPoint("LEFT", bg, "LEFT", 0, 0)
-    midLine:SetPoint("RIGHT", bg, "RIGHT", 0, 0)
-    midLine:SetHeight(1)
-    midLine:SetColorTexture(0.45, 0.55, 0.68, 0.22)
+    -- Horizontal reference grid lines at 25%, 50%, 75%
+    local gridRatios = { 0.25, 0.50, 0.75 }
+    for idx, r in ipairs(gridRatios) do
+        local line = plot:CreateTexture(nil, "ARTWORK", nil, -1)
+        line:SetPoint("BOTTOMLEFT", bg, "BOTTOMLEFT", 0, math.floor((plotH - 2) * r))
+        line:SetPoint("BOTTOMRIGHT", bg, "BOTTOMRIGHT", 0, math.floor((plotH - 2) * r))
+        line:SetHeight(1)
+        line:SetColorTexture(0.55, 0.68, 0.82, idx == 2 and 0.16 or 0.08)
+    end
 
-    -- Y-axis tick labels (max, mid, 0) right-aligned in the left gutter
+    -- Y-axis tick labels (max, mid, 0)
     local maxLbl = container:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    maxLbl:SetPoint("TOPRIGHT", plot, "TOPLEFT", -3, 1)
+    maxLbl:SetPoint("TOPRIGHT", plot, "TOPLEFT", -4, 1)
     maxLbl:SetJustifyH("RIGHT")
-    maxLbl:SetTextColor(0.52, 0.60, 0.70)
-    setTinyFont(maxLbl)
+    maxLbl:SetTextColor(Kit.COLORS.muted[1], Kit.COLORS.muted[2], Kit.COLORS.muted[3])
+    Kit.SetFontSize(maxLbl, 8.5, "")
     maxLbl:SetText("--")
 
     local midLbl = container:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    midLbl:SetPoint("RIGHT", plot, "LEFT", -3, 0)
+    midLbl:SetPoint("RIGHT", plot, "LEFT", -4, 0)
     midLbl:SetJustifyH("RIGHT")
-    midLbl:SetTextColor(0.42, 0.49, 0.58)
-    setTinyFont(midLbl)
+    midLbl:SetTextColor(Kit.COLORS.dim[1], Kit.COLORS.dim[2], Kit.COLORS.dim[3])
+    Kit.SetFontSize(midLbl, 8.5, "")
     midLbl:SetText("--")
 
     local minLbl = container:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    minLbl:SetPoint("BOTTOMRIGHT", plot, "BOTTOMLEFT", -3, -1)
+    minLbl:SetPoint("BOTTOMRIGHT", plot, "BOTTOMLEFT", -4, -1)
     minLbl:SetJustifyH("RIGHT")
-    minLbl:SetTextColor(0.42, 0.49, 0.58)
-    setTinyFont(minLbl)
+    minLbl:SetTextColor(Kit.COLORS.dim[1], Kit.COLORS.dim[2], Kit.COLORS.dim[3])
+    Kit.SetFontSize(minLbl, 8.5, "")
     minLbl:SetText("0")
 
     container.maxLbl = maxLbl
     container.midLbl = midLbl
     container.minLbl = minLbl
-    container.plot = plot
+    container.plotH = plotH
+    container.numCols = cols
 
     local innerW = plotW - 2
-    local pitch = math.max(1, math.floor(innerW / GRAPH_BARS))
-    local barW = math.max(1, pitch - 1)
-    local leftPad = math.floor((innerW - (pitch * GRAPH_BARS)) / 2)
 
-    container.bgBars = dualLayer and {} or nil
-    container.bars = {}
+    container.fills = {}
+    container.caps = {}
+    container.bgFills = dualLayer and {} or nil
+    container.bgCaps = dualLayer and {} or nil
 
-    for i = 1, GRAPH_BARS do
-        local xPos = 1 + leftPad + (i - 1) * pitch
+    for i = 1, cols do
+        local x0 = math.floor(((i - 1) * innerW) / cols)
+        local x1 = math.floor((i * innerW) / cols)
+        local xPos = 1 + x0
+        local colW = math.max(1, x1 - x0)
         if dualLayer then
-            local bgBar = plot:CreateTexture(nil, "ARTWORK", nil, 0)
-            bgBar:SetPoint("BOTTOMLEFT", plot, "BOTTOMLEFT", xPos, 1)
-            bgBar:SetSize(barW, 1)
-            bgBar:SetColorTexture(0.28, 0.44, 0.66, 0.55)
-            bgBar:Hide()
-            container.bgBars[i] = bgBar
+            local bgFill = plot:CreateTexture(nil, "ARTWORK", nil, 0)
+            bgFill:SetPoint("BOTTOMLEFT", plot, "BOTTOMLEFT", xPos, 1)
+            bgFill:SetSize(colW, 1)
+            bgFill:SetColorTexture(0.26, 0.48, 0.74, 0.28)
+            bgFill:Hide()
+            container.bgFills[i] = bgFill
+
+            local bgCap = plot:CreateTexture(nil, "ARTWORK", nil, 1)
+            bgCap:SetPoint("BOTTOMLEFT", bgFill, "TOPLEFT", 0, 0)
+            bgCap:SetSize(colW, 1)
+            bgCap:SetColorTexture(0.42, 0.72, 1.00, 0.75)
+            bgCap:Hide()
+            container.bgCaps[i] = bgCap
         end
 
-        local bar = plot:CreateTexture(nil, "ARTWORK", nil, 1)
-        bar:SetPoint("BOTTOMLEFT", plot, "BOTTOMLEFT", xPos, 1)
-        bar:SetSize(barW, 1)
-        bar:SetColorTexture(0.30, 0.90, 0.45, 0.90)
-        bar:Hide()
-        container.bars[i] = bar
+        local fill = plot:CreateTexture(nil, "ARTWORK", nil, 2)
+        fill:SetPoint("BOTTOMLEFT", plot, "BOTTOMLEFT", xPos, 1)
+        fill:SetSize(colW, 1)
+        fill:SetColorTexture(0.26, 0.88, 0.50, 0.34)
+        fill:Hide()
+        container.fills[i] = fill
+
+        local cap = plot:CreateTexture(nil, "ARTWORK", nil, 3)
+        cap:SetPoint("BOTTOMLEFT", fill, "TOPLEFT", 0, -1)
+        cap:SetSize(colW, 2)
+        cap:SetColorTexture(0.26, 0.88, 0.50, 0.98)
+        cap:Hide()
+        container.caps[i] = cap
     end
 
     return container
 end
 
-local function updateScaledGraph(graph, ring, steps, colorFn, summaryFmt, bgRing)
+function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing)
+    local cols = chart.numCols
     local count = ring.count
     local observedMax = 0
     local observedMin = nil
@@ -282,52 +328,139 @@ local function updateScaledGraph(graph, ring, steps, colorFn, summaryFmt, bgRing
         end
     end
 
-    local ceiling = snapCeiling(observedMax, steps)
-    graph.maxLbl:SetText(formatAxisTick(ceiling))
-    graph.midLbl:SetText(formatAxisTick(ceiling / 2))
+    local ceiling = Kit.SnapCeiling(observedMax, steps)
+    chart.maxLbl:SetText(Kit.FormatAxisTick(ceiling))
+    chart.midLbl:SetText(Kit.FormatAxisTick(ceiling / 2))
 
     if count > 0 and summaryFmt then
-        graph.summary:SetText(summaryFmt(observedMin or 0, latest, observedMax))
+        chart.summary:SetText(summaryFmt(observedMin or 0, latest, observedMax))
     else
-        graph.summary:SetText("--")
+        chart.summary:SetText("--")
     end
 
-    local maxBarH = GRAPH_HEIGHT - 2
-    local offset = GRAPH_BARS - count
-    for i = 1, GRAPH_BARS do
-        local bar = graph.bars[i]
-        local bgBar = graph.bgBars and graph.bgBars[i] or nil
+    local maxH = chart.plotH - 3
+    local offset = cols - count
+    for i = 1, cols do
+        local fill = chart.fills[i]
+        local cap = chart.caps[i]
+        local bgFill = chart.bgFills and chart.bgFills[i] or nil
+        local bgCap = chart.bgCaps and chart.bgCaps[i] or nil
         local idx = i - offset
 
         if idx >= 1 and idx <= count then
             local v = ring:Get(idx) or 0
-            local ratio = math.min(1, math.max(0.04, v / ceiling))
-            local h = math.max(1, math.floor(ratio * maxBarH + 0.5))
+            local ratio = math.min(1, math.max(0.03, v / ceiling))
+            local h = math.max(2, math.floor(ratio * maxH + 0.5))
             local r, g, b = colorFn(v)
-            bar:SetHeight(h)
-            bar:SetColorTexture(r, g, b, 0.90)
-            bar:Show()
+            fill:SetHeight(h)
+            fill:SetColorTexture(r, g, b, 0.30)
+            fill:Show()
+            cap:SetColorTexture(r, g, b, 0.98)
+            cap:Show()
 
-            if bgBar and bgRing and idx <= bgRing.count then
+            if bgFill and bgCap and bgRing and idx <= bgRing.count then
                 local bv = bgRing:Get(idx) or 0
-                local bRatio = math.min(1, math.max(0.04, bv / ceiling))
-                local bh = math.max(1, math.floor(bRatio * maxBarH + 0.5))
-                bgBar:SetHeight(bh)
-                bgBar:Show()
-            elseif bgBar then
-                bgBar:Hide()
+                local bRatio = math.min(1, math.max(0.03, bv / ceiling))
+                local bh = math.max(2, math.floor(bRatio * maxH + 0.5))
+                bgFill:SetHeight(bh)
+                bgFill:Show()
+                bgCap:Show()
+            elseif bgFill and bgCap then
+                bgFill:Hide()
+                bgCap:Hide()
             end
         else
-            bar:Hide()
-            if bgBar then
-                bgBar:Hide()
+            fill:Hide()
+            cap:Hide()
+            if bgFill and bgCap then
+                bgFill:Hide()
+                bgCap:Hide()
             end
         end
     end
 end
 
-local function populateTooltip()
-    if not mainFrame or not ns.stats then
+-- ============================================================================
+-- Main HUD (Full Card Mode + Compact Single-Line Strip Mode)
+-- ============================================================================
+
+local HUD_WIDTH = 300
+local COMPACT_WIDTH = 296
+local COMPACT_HEIGHT = 26
+local PAD = 8
+local HEADER_H = 24
+local CARD_H = 40
+local CARD_GAP = 6
+local CHART_PLOT_H = 34
+
+local mainFrame = nil
+local fullBody = nil
+local compactBar = nil
+local headerBar = nil
+local recBtn, recDot, recText = nil, nil, nil
+local compactBtn, dashBtn, lockBtn, closeBtn = nil, nil, nil, nil
+local cRecDot, cText, cExpandBtn, cDashBtn = nil, nil, nil, nil
+local cards = {}
+local ribbonLeft, ribbonRight = nil, nil
+local graphPills = {}
+local charts = {}
+
+local GRAPH_ORDER = {
+    { key = "fps",       pill = "FPS",   title = "FPS (60s)",           dual = false },
+    { key = "ping",      pill = "Ping",  title = "World Ping (ms)",     dual = false },
+    { key = "frametime", pill = "Frame", title = "Frame Time Peak (ms)",dual = false },
+    { key = "bandwidth", pill = "BW",    title = "Bandwidth In (KB/s)", dual = false },
+    { key = "cpu",       pill = "CPU",   title = "CPU Addons / App (ms)", dual = true },
+    { key = "memory",    pill = "Mem",   title = "Memory (MB)",         dual = false },
+}
+
+local function createKpiCard(parent, width, title)
+    local template = BackdropTemplateMixin and "BackdropTemplate" or nil
+    local card = CreateFrame("Frame", nil, parent, template)
+    card:SetSize(width, CARD_H)
+    Kit.ApplyFlatBackdrop(card, Kit.COLORS.card, Kit.COLORS.cardBorder)
+
+    local accent = card:CreateTexture(nil, "ARTWORK")
+    accent:SetPoint("TOPLEFT", card, "TOPLEFT", 1, -1)
+    accent:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 1, 1)
+    accent:SetWidth(3)
+    accent:SetColorTexture(unpack(Kit.COLORS.good))
+    card.accent = accent
+
+    local lbl = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    lbl:SetPoint("TOPLEFT", card, "TOPLEFT", 8, -5)
+    lbl:SetTextColor(Kit.COLORS.muted[1], Kit.COLORS.muted[2], Kit.COLORS.muted[3])
+    Kit.SetFontSize(lbl, 9, "")
+    lbl:SetText(title)
+    card.label = lbl
+
+    local topRight = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    topRight:SetPoint("TOPRIGHT", card, "TOPRIGHT", -6, -5)
+    topRight:SetJustifyH("RIGHT")
+    topRight:SetTextColor(Kit.COLORS.dim[1], Kit.COLORS.dim[2], Kit.COLORS.dim[3])
+    Kit.SetFontSize(topRight, 9, "")
+    topRight:SetText("")
+    card.topRight = topRight
+
+    local mainVal = card:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    mainVal:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 8, 5)
+    Kit.SetFontSize(mainVal, 14, "")
+    mainVal:SetText("--")
+    card.mainVal = mainVal
+
+    local subVal = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    subVal:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -6, 6)
+    subVal:SetJustifyH("RIGHT")
+    subVal:SetTextColor(Kit.COLORS.muted[1], Kit.COLORS.muted[2], Kit.COLORS.muted[3])
+    Kit.SetFontSize(subVal, 9, "")
+    subVal:SetText("")
+    card.subVal = subVal
+
+    return card
+end
+
+local function populateTooltip(anchorFrame)
+    if not ns.stats then
         return
     end
     ns.stats.RefreshAddonBreakdown()
@@ -337,173 +470,57 @@ local function populateTooltip()
     local probe = ns.probe and ns.probe.GetState() or nil
     local session = ns.recorder and ns.recorder.GetActiveSession() or nil
 
-    GameTooltip:SetOwner(mainFrame, "ANCHOR_RIGHT")
+    GameTooltip:SetOwner(anchorFrame or mainFrame, "ANCHOR_RIGHT")
     GameTooltip:ClearLines()
-    GameTooltip:AddDoubleLine("IPStats", "v" .. ns.version, 0.31, 0.76, 0.97, 0.7, 0.7, 0.7)
+    GameTooltip:AddDoubleLine("IPStats", "v" .. ns.version, 0.30, 0.76, 0.98, 0.65, 0.72, 0.80)
 
     if env.clientVersion then
         GameTooltip:AddDoubleLine(
-            "Client / API",
-            string.format("%s (%s) / %s", tostring(env.clientVersion), tostring(env.buildNumber), tostring(env.interfaceVersion)),
-            0.65, 0.65, 0.65, 0.85, 0.85, 0.85
-        )
-    end
-    if env.gxApi or env.physicalRes then
-        GameTooltip:AddDoubleLine(
-            "Display / GPU",
-            string.format("%s | %s | %s", tostring(env.physicalRes or "?"), tostring(env.gxApi or "?"), tostring(env.gxAdapter or "default")),
-            0.65, 0.65, 0.65, 0.85, 0.85, 0.85
+            "Client / GPU",
+            string.format("%s (%s) | %s", tostring(env.clientVersion), tostring(env.interfaceVersion), tostring(env.gxApi or "?")),
+            0.58, 0.65, 0.75, 0.85, 0.90, 0.95
         )
     end
 
     GameTooltip:AddLine(" ")
-    GameTooltip:AddLine("Performance", 1, 0.82, 0)
-    GameTooltip:AddDoubleLine(
-        "FPS / 1% Low",
-        string.format("%.1f fps / %.1f fps", cur.fps, cur.fps1Low),
-        0.8, 0.8, 0.8, 1, 1, 1
-    )
-    GameTooltip:AddDoubleLine(
-        "Frame Time (avg / p99 / pk)",
-        string.format("%.1f / %.1f / %.1f ms", cur.avgFrameMs, cur.p99FrameMs, cur.maxFrameMs),
-        0.8, 0.8, 0.8, 1, 1, 1
-    )
-    GameTooltip:AddDoubleLine(
-        "Freezes / Stutters",
-        string.format("%d / %d (last %.0f ms)", cur.freezeCount, cur.stutterCount, cur.lastFreezeMs),
-        0.8, 0.8, 0.8, 1, 1, 1
-    )
-    GameTooltip:AddDoubleLine(
-        "Memory (Addons / IPStats / Lua)",
-        string.format("%s / %s / %s", formatMemory(cur.addonMemKB), formatMemory(cur.selfMemKB), formatMemory(cur.luaMemKB)),
-        0.8, 0.8, 0.8, 1, 1, 1
-    )
-
+    GameTooltip:AddLine("Performance", 1.0, 0.82, 0.25)
+    GameTooltip:AddDoubleLine("FPS / 1% Low", string.format("%.1f / %.1f fps", cur.fps, cur.fps1Low), 0.78, 0.84, 0.90, 1, 1, 1)
+    GameTooltip:AddDoubleLine("Frame Time (avg / p99 / pk)", string.format("%.1f / %.1f / %.1f ms", cur.avgFrameMs, cur.p99FrameMs, cur.maxFrameMs), 0.78, 0.84, 0.90, 1, 1, 1)
+    GameTooltip:AddDoubleLine("Freezes / Stutters", string.format("%d / %d (last %.0f ms)", cur.freezeCount, cur.stutterCount, cur.lastFreezeMs), 0.78, 0.84, 0.90, 1, 1, 1)
+    GameTooltip:AddDoubleLine("Memory (Addons / Lua)", string.format("%s / %s", Kit.FormatMemory(cur.addonMemKB), Kit.FormatMemory(cur.luaMemKB)), 0.78, 0.84, 0.90, 1, 1, 1)
     if cur.profilerEnabled and cur.overallCpuMs then
         GameTooltip:AddDoubleLine(
-            "CPU Recent (Addons / App)",
-            string.format("%.2f / %s ms", cur.overallCpuMs, cur.appCpuMs and string.format("%.2f", cur.appCpuMs) or "?"),
-            0.8, 0.8, 0.8, 1, 1, 1
+            "CPU Addons / App / Peak",
+            string.format("%.2f / %s / %s ms", cur.overallCpuMs, cur.appCpuMs and string.format("%.2f", cur.appCpuMs) or "?", cur.peakCpuMs and string.format("%.1f", cur.peakCpuMs) or "?"),
+            0.78, 0.84, 0.90, 1, 1, 1
         )
-        GameTooltip:AddDoubleLine(
-            "CPU Session / Peak (Addons)",
-            string.format(
-                "%s / %s ms (IPStats %.3f ms)",
-                cur.sessionCpuMs and string.format("%.2f", cur.sessionCpuMs) or "?",
-                cur.peakCpuMs and string.format("%.2f", cur.peakCpuMs) or "?",
-                cur.selfCpuMs or 0
-            ),
-            0.8, 0.8, 0.8, 1, 1, 1
-        )
-
-        local po = cur.profilerOverall or {}
-        if po.CountTimeOver5Ms or po.CountTimeOver10Ms or po.CountTimeOver50Ms then
-            GameTooltip:AddDoubleLine(
-                "Addon Hitch Frames (>5/10/50ms)",
-                string.format(
-                    "%d / %d / %d",
-                    po.CountTimeOver5Ms or 0,
-                    po.CountTimeOver10Ms or 0,
-                    po.CountTimeOver50Ms or 0
-                ),
-                0.8, 0.8, 0.8, 1, 1, 1
-            )
-        end
     end
 
     if cur.topCpuAddons and #cur.topCpuAddons > 0 then
         GameTooltip:AddLine(" ")
-        GameTooltip:AddLine("Top Addons (CPU / Memory)", 1, 0.82, 0)
+        GameTooltip:AddLine("Top CPU Addons", 1.0, 0.82, 0.25)
         for i = 1, math.min(3, #cur.topCpuAddons) do
-            local item = cur.topCpuAddons[i]
-            GameTooltip:AddDoubleLine(
-                "  CPU: " .. item.name,
-                string.format("%.2f ms (pk %s)", item.ms, item.peakMs and string.format("%.1f", item.peakMs) or "?"),
-                0.75, 0.82, 0.90, 1, 1, 1
-            )
-        end
-    end
-    if cur.topMemAddons and #cur.topMemAddons > 0 then
-        for i = 1, math.min(3, #cur.topMemAddons) do
-            local item = cur.topMemAddons[i]
-            GameTooltip:AddDoubleLine(
-                "  Mem: " .. item.name,
-                formatMemory(item.kb),
-                0.75, 0.82, 0.90, 0.9, 0.9, 0.9
-            )
+            local it = cur.topCpuAddons[i]
+            GameTooltip:AddDoubleLine("  " .. it.name, string.format("%.2f ms (pk %s)", it.ms, it.peakMs and string.format("%.1f", it.peakMs) or "?"), 0.72, 0.80, 0.88, 1, 1, 1)
         end
     end
 
     GameTooltip:AddLine(" ")
-    GameTooltip:AddLine("Network", 1, 0.82, 0)
-    GameTooltip:AddDoubleLine(
-        "Home / World Ping",
-        string.format("%d ms / %d ms (base %.0f ms)", cur.homePing, cur.worldPing, cur.worldBaseline or cur.worldPing),
-        0.8, 0.8, 0.8, 1, 1, 1
-    )
-    GameTooltip:AddDoubleLine(
-        "Jitter (Home / World)",
-        string.format("%.1f / %.1f ms | spikes %d", cur.homeJitter, cur.worldJitter, cur.pingSpikeCount),
-        0.8, 0.8, 0.8, 1, 1, 1
-    )
-    GameTooltip:AddDoubleLine(
-        "Bandwidth (In / Out)",
-        string.format("%.2f / %.2f KB/s", cur.bwIn, cur.bwOut),
-        0.8, 0.8, 0.8, 1, 1, 1
-    )
-    GameTooltip:AddDoubleLine(
-        "IP Protocol (Home / World)",
-        string.format("%s / %s (Nagle=%s)", cur.homeIpType, cur.worldIpType, env.disableServerNagle == "1" and "Off" or "On"),
-        0.8, 0.8, 0.8, 1, 1, 1
-    )
-
+    GameTooltip:AddLine("Network", 1.0, 0.82, 0.25)
+    GameTooltip:AddDoubleLine("Home / World Ping", string.format("%d / %d ms (jitter %.1f)", cur.homePing, cur.worldPing, cur.worldJitter), 0.78, 0.84, 0.90, 1, 1, 1)
+    GameTooltip:AddDoubleLine("Bandwidth In / Out", string.format("%.2f / %.2f KB/s [%s]", cur.bwIn, cur.bwOut, cur.worldIpType), 0.78, 0.84, 0.90, 1, 1, 1)
     if probe then
-        GameTooltip:AddDoubleLine(
-            "Net Loss (" .. probe.source .. ")",
-            string.format(
-                "%.1f%% [%s] (stalls %d, spikes %d, div %d)",
-                probe.lossPct, probe.health, probe.stallTicks, probe.spikeTicks, probe.divergenceTicks
-            ),
-            0.8, 0.8, 0.8, 1, 1, 1
-        )
-    end
-
-    if cur.bwAvailable and cur.bwAvailable > 0 then
-        GameTooltip:AddDoubleLine(
-            "Streaming BW Available",
-            string.format("%.2f MB/s", cur.bwAvailable),
-            0.8, 0.8, 0.8, 1, 1, 1
-        )
-    end
-    if cur.downloadedPct then
-        local pct = cur.downloadedPct <= 1.0 and (cur.downloadedPct * 100) or cur.downloadedPct
-        if pct < 99.9 then
-            GameTooltip:AddDoubleLine(
-                "Background Download",
-                string.format("%.1f%% (%s)", pct, cur.bgLoading and "active" or "idle"),
-                0.8, 0.8, 0.8, 1, 1, 1
-            )
-        end
+        GameTooltip:AddDoubleLine("Net Health (" .. probe.source .. ")", string.format("%.1f%% [%s] (stalls %d, spikes %d)", probe.lossPct, probe.health, probe.stallTicks, probe.spikeTicks), 0.78, 0.84, 0.90, 1, 1, 1)
     end
 
     GameTooltip:AddLine(" ")
     local totalSessions = ns.db and ns.db.sessions and #ns.db.sessions or 0
     if session then
-        GameTooltip:AddDoubleLine(
-            "Recording",
-            string.format("ON (%d samples, %d events | %d saved)", #session.samples, #session.events, totalSessions),
-            0.30, 0.90, 0.45, 0.85, 0.85, 0.85
-        )
+        GameTooltip:AddDoubleLine("Recording", string.format("ON (%d samples | %d saved)", #session.samples, totalSessions), 0.26, 0.88, 0.50, 0.85, 0.90, 0.95)
     else
-        GameTooltip:AddDoubleLine(
-            "Recording",
-            string.format("OFF (%d saved sessions)", totalSessions),
-            0.70, 0.70, 0.70, 0.85, 0.85, 0.85
-        )
+        GameTooltip:AddDoubleLine("Recording", string.format("OFF (%d saved sessions)", totalSessions), 0.65, 0.70, 0.78, 0.85, 0.90, 0.95)
     end
-
-    local dragHint = (ns.db and ns.db.locked) and "Window locked (/ipstats unlock)" or "Drag to move | /ipstats help"
-    GameTooltip:AddLine(dragHint, 0.55, 0.65, 0.75)
+    GameTooltip:AddLine("Click [D] for full Dashboard | Drag to move", 0.52, 0.64, 0.78)
     GameTooltip:Show()
 end
 
@@ -513,45 +530,68 @@ function UI.ApplyLayout()
     end
 
     mainFrame:SetScale(ns.db.scale or 1.0)
-    if mainFrame.SetBackdropColor then
-        mainFrame:SetBackdropColor(0.05, 0.07, 0.11, ns.db.bgAlpha or 0.78)
-    end
+    Kit.ApplyFlatBackdrop(mainFrame, Kit.COLORS.bg, Kit.COLORS.border, ns.db.bgAlpha or 0.84)
 
-    local yOffset = -(PADDING_Y + 17)
-    local rowOrder = { "fps", "ping", "packetloss", "bandwidth", "freezes", "memory", "cpu" }
+    lockBtn.label:SetText(ns.db.locked and "L" or "U")
+    lockBtn:SetActive(ns.db.locked)
+    lockBtn.tooltipText = ns.db.locked and "HUD Locked (click to unlock)" or "HUD Unlocked (click to lock)"
 
-    for _, key in ipairs(rowOrder) do
-        local row = rows[key]
-        if row then
-            if ns.db.metrics[key] then
-                row:ClearAllPoints()
-                row:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", PADDING_X, yOffset)
-                row:Show()
-                yOffset = yOffset - ROW_HEIGHT
-            else
-                row:Hide()
+    if ns.db.compact then
+        headerBar:Hide()
+        fullBody:Hide()
+        compactBar:Show()
+        mainFrame:SetSize(COMPACT_WIDTH, COMPACT_HEIGHT)
+    else
+        compactBar:Hide()
+        headerBar:Show()
+        fullBody:Show()
+
+        local y = -(HEADER_H + PAD)
+
+        -- 2x2 KPI cards
+        cards.fps:ClearAllPoints()
+        cards.fps:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", PAD, y)
+        cards.ping:ClearAllPoints()
+        cards.ping:SetPoint("TOPLEFT", cards.fps, "TOPRIGHT", CARD_GAP, 0)
+        y = y - CARD_H - CARD_GAP
+
+        cards.net:ClearAllPoints()
+        cards.net:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", PAD, y)
+        cards.cpu:ClearAllPoints()
+        cards.cpu:SetPoint("TOPLEFT", cards.net, "TOPRIGHT", CARD_GAP, 0)
+        y = y - CARD_H - CARD_GAP
+
+        -- Status ribbon
+        fullBody.ribbon:ClearAllPoints()
+        fullBody.ribbon:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", PAD, y)
+        y = y - 20 - 5
+
+        -- Graph toggle pill bar
+        fullBody.pillBar:ClearAllPoints()
+        fullBody.pillBar:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", PAD, y)
+        y = y - 18 - 4
+
+        for _, spec in ipairs(GRAPH_ORDER) do
+            local pill = graphPills[spec.key]
+            local chart = charts[spec.key]
+            local enabled = ns.db.graphs[spec.key] and true or false
+            if pill then
+                pill:SetActive(enabled)
+            end
+            if chart then
+                if enabled then
+                    chart:ClearAllPoints()
+                    chart:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", PAD, y)
+                    chart:Show()
+                    y = y - (14 + CHART_PLOT_H + 2) - 5
+                else
+                    chart:Hide()
+                end
             end
         end
-    end
 
-    local graphOrder = { "fps", "ping", "frametime", "bandwidth", "cpu", "memory" }
-    for _, key in ipairs(graphOrder) do
-        local g = graphs[key]
-        if g then
-            if ns.db.graphs[key] then
-                yOffset = yOffset - 5
-                g:ClearAllPoints()
-                g:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", PADDING_X, yOffset)
-                g:Show()
-                yOffset = yOffset - (GRAPH_HEADER_H + GRAPH_HEIGHT + 2)
-            else
-                g:Hide()
-            end
-        end
+        mainFrame:SetSize(HUD_WIDTH, math.abs(y) + PAD - 2)
     end
-
-    local totalHeight = math.abs(yOffset) + PADDING_Y
-    mainFrame:SetSize(FRAME_WIDTH, math.max(36, totalHeight))
 
     if ns.db.visible then
         mainFrame:Show()
@@ -570,126 +610,189 @@ function UI.ApplyPosition()
 end
 
 function UI.Refresh(cur)
-    if not mainFrame or not mainFrame:IsShown() or not cur then
+    if not mainFrame or not cur then
         return
     end
 
-    if ns.recorder and ns.recorder.IsRecording() then
-        recDot:SetColorTexture(1.0, 0.30, 0.30, 1.0)
+    local isRec = ns.recorder and ns.recorder.IsRecording()
+    if isRec then
+        recDot:SetColorTexture(1.0, 0.30, 0.32, 1.0)
         recText:SetText("REC")
-        recText:SetTextColor(1.0, 0.38, 0.38)
+        recText:SetTextColor(1.0, 0.42, 0.44)
+        cRecDot:SetColorTexture(1.0, 0.30, 0.32, 1.0)
     else
-        recDot:SetColorTexture(0.45, 0.50, 0.58, 0.90)
+        recDot:SetColorTexture(0.45, 0.52, 0.62, 0.90)
         recText:SetText("IDLE")
-        recText:SetTextColor(0.55, 0.60, 0.68)
+        recText:SetTextColor(0.56, 0.62, 0.70)
+        cRecDot:SetColorTexture(0.45, 0.52, 0.62, 0.90)
     end
 
-    -- FPS + 1% Low
-    if rows.fps:IsShown() then
-        local r, g, b = fpsColor(cur.fps)
-        rows.fps.value:SetText(string.format("%.0f  (1%%L %.0f)", cur.fps, cur.fps1Low))
-        rows.fps.value:SetTextColor(r, g, b)
+    local probe = ns.probe and ns.probe.GetState() or nil
+    local lossPct = probe and probe.lossPct or 0
+    local health = probe and probe.health or "Good"
+    local memKB = cur.addonMemKB > 0 and cur.addonMemKB or cur.luaMemKB
+
+    if not mainFrame:IsShown() then
+        return
     end
 
-    -- Ping H/W + Jitter
-    if rows.ping:IsShown() then
-        local r, g, b = pingColor(cur.worldPing)
-        rows.ping.value:SetText(string.format("%d / %d ms (±%.0f)", cur.homePing, cur.worldPing, cur.worldJitter))
-        rows.ping.value:SetTextColor(r, g, b)
+    if ns.db.compact then
+        local fr, fg, fb = Kit.FpsColor(cur.fps)
+        local pr, pg, pb = Kit.PingColor(cur.worldPing)
+        local lr, lg, lb = Kit.LossColor(lossPct)
+        local fpsHex = string.format("|cff%02x%02x%02x%.0f|r", fr * 255, fg * 255, fb * 255, cur.fps)
+        local pingHex = string.format("|cff%02x%02x%02x%dms|r", pr * 255, pg * 255, pb * 255, cur.worldPing)
+        local lossHex = string.format("|cff%02x%02x%02x%.1f%%|r", lr * 255, lg * 255, lb * 255, lossPct)
+        local cpuStr = cur.overallCpuMs and string.format("%.2fms", cur.overallCpuMs) or "n/a"
+        cText:SetText(string.format("%s FPS  |  %s  |  %s  |  %s", fpsHex, pingHex, lossHex, cpuStr))
+        return
     end
 
-    -- Net Loss / Health
-    if rows.packetloss:IsShown() then
-        local probe = ns.probe and ns.probe.GetState() or nil
-        if probe then
-            local r, g, b = lossColor(probe.lossPct)
-            local tag = probe.source == "native" and "" or (" (" .. probe.health .. ")")
-            rows.packetloss.value:SetText(string.format("%.1f%%%s", probe.lossPct, tag))
-            rows.packetloss.value:SetTextColor(r, g, b)
-        else
-            rows.packetloss.value:SetText("0.0%")
-            rows.packetloss.value:SetTextColor(0.30, 0.90, 0.45)
-        end
+    -- KPI 1: FPS
+    do
+        local r, g, b = Kit.FpsColor(cur.fps)
+        cards.fps.accent:SetColorTexture(r, g, b, 0.95)
+        cards.fps.mainVal:SetText(string.format("%.0f", cur.fps))
+        cards.fps.mainVal:SetTextColor(r, g, b)
+        cards.fps.topRight:SetText(string.format("1%%L %.0f", cur.fps1Low))
+        cards.fps.subVal:SetText(string.format("%.1f ms", cur.maxFrameMs > 0 and cur.maxFrameMs or cur.frameMs))
     end
 
-    -- Bandwidth + IP protocol in label (pure ASCII, zero missing glyphs)
-    if rows.bandwidth:IsShown() then
-        local ipTag = cur.worldIpType ~= "?" and (" (" .. cur.worldIpType .. ")") or ""
-        rows.bandwidth.label:SetText("BW" .. ipTag)
-        rows.bandwidth.value:SetText(string.format("%.1f in / %.1f out", cur.bwIn, cur.bwOut))
-        rows.bandwidth.value:SetTextColor(0.75, 0.88, 1.0)
+    -- KPI 2: Ping
+    do
+        local r, g, b = Kit.PingColor(cur.worldPing)
+        cards.ping.accent:SetColorTexture(r, g, b, 0.95)
+        cards.ping.mainVal:SetText(string.format("%d ms", cur.worldPing))
+        cards.ping.mainVal:SetTextColor(r, g, b)
+        cards.ping.topRight:SetText(string.format("±%.0f ms", cur.worldJitter))
+        cards.ping.subVal:SetText(string.format("H:%d", cur.homePing))
     end
 
-    -- Freezes & Stutters
-    if rows.freezes:IsShown() then
-        local r, g, b = freezeColor(cur.freezeCount)
-        rows.freezes.value:SetText(string.format("%d  (stut %d)", cur.freezeCount, cur.stutterCount))
-        rows.freezes.value:SetTextColor(r, g, b)
+    -- KPI 3: Net Health / Loss
+    do
+        local r, g, b = Kit.LossColor(lossPct)
+        cards.net.accent:SetColorTexture(r, g, b, 0.95)
+        cards.net.mainVal:SetText(string.format("%.1f%%", lossPct))
+        cards.net.mainVal:SetTextColor(r, g, b)
+        cards.net.topRight:SetText(cur.worldIpType ~= "?" and cur.worldIpType or "")
+        cards.net.subVal:SetText(health)
     end
 
-    -- Memory
-    if rows.memory:IsShown() then
-        local memKB = cur.addonMemKB > 0 and cur.addonMemKB or cur.luaMemKB
-        rows.memory.value:SetText(formatMemory(memKB))
-        rows.memory.value:SetTextColor(0.82, 0.86, 0.92)
-    end
-
-    -- CPU (Addons / App)
-    if rows.cpu:IsShown() then
+    -- KPI 4: CPU & Memory
+    do
         if cur.profilerEnabled and cur.overallCpuMs then
-            local appPart = cur.appCpuMs and string.format(" / %.1f", cur.appCpuMs) or ""
-            rows.cpu.value:SetText(string.format("%.2f%s ms", cur.overallCpuMs, appPart))
-            local r, g, b = cpuColor(cur.overallCpuMs)
-            rows.cpu.value:SetTextColor(r, g, b)
+            local r, g, b = Kit.CpuColor(cur.overallCpuMs)
+            cards.cpu.accent:SetColorTexture(r, g, b, 0.95)
+            cards.cpu.mainVal:SetText(string.format("%.2f ms", cur.overallCpuMs))
+            cards.cpu.mainVal:SetTextColor(r, g, b)
+            cards.cpu.topRight:SetText(Kit.FormatMemory(memKB))
+            cards.cpu.subVal:SetText(cur.appCpuMs and string.format("App %.1f", cur.appCpuMs) or "")
         else
-            rows.cpu.value:SetText("n/a")
-            rows.cpu.value:SetTextColor(0.6, 0.6, 0.6)
+            cards.cpu.accent:SetColorTexture(unpack(Kit.COLORS.accent))
+            cards.cpu.mainVal:SetText(Kit.FormatMemory(memKB))
+            cards.cpu.mainVal:SetTextColor(unpack(Kit.COLORS.text))
+            cards.cpu.topRight:SetText("CPU n/a")
+            cards.cpu.subVal:SetText("")
         end
     end
 
-    -- Scaled live graphs
-    if graphs.fps:IsShown() then
-        updateScaledGraph(graphs.fps, ns.stats.history.fps, SCALE_STEPS.fps, fpsColor, function(lo, nowVal, hi)
+    -- Status ribbon
+    ribbonLeft:SetText(string.format("BW  %.1f in / %.1f out KB/s", cur.bwIn, cur.bwOut))
+    local frzCol = cur.freezeCount > 0 and "|cffff5555" or "|cff42e080"
+    local spkCol = cur.pingSpikeCount > 0 and "|cffffc838" or "|cff8fa2b8"
+    ribbonRight:SetText(string.format("%sFrz %d|r  |cff8fa2b8Stut %d|r  %sSpk %d|r", frzCol, cur.freezeCount, cur.stutterCount, spkCol, cur.pingSpikeCount))
+
+    -- 60-second area+cap charts
+    if charts.fps:IsShown() then
+        Kit.UpdateAreaChart(charts.fps, ns.stats.history.fps, Kit.SCALE_STEPS.fps, Kit.FpsColor, function(lo, nowVal, hi)
             return string.format("min %.0f  now %.0f  max %.0f", lo, nowVal, hi)
         end)
     end
-    if graphs.ping:IsShown() then
-        updateScaledGraph(graphs.ping, ns.stats.history.worldPing, SCALE_STEPS.ping, pingColor, function(lo, nowVal, hi)
+    if charts.ping:IsShown() then
+        Kit.UpdateAreaChart(charts.ping, ns.stats.history.worldPing, Kit.SCALE_STEPS.ping, Kit.PingColor, function(lo, nowVal, hi)
             return string.format("min %.0f  now %.0f  max %.0f ms", lo, nowVal, hi)
         end)
     end
-    if graphs.frametime:IsShown() then
-        updateScaledGraph(graphs.frametime, ns.stats.history.frameMs, SCALE_STEPS.frametime, frameTimeColor, function(_, nowVal, hi)
+    if charts.frametime:IsShown() then
+        Kit.UpdateAreaChart(charts.frametime, ns.stats.history.frameMs, Kit.SCALE_STEPS.frametime, Kit.FrameTimeColor, function(_, nowVal, hi)
             return string.format("now %.1f  pk %.1f ms", nowVal, hi)
         end)
     end
-    if graphs.bandwidth:IsShown() then
-        updateScaledGraph(graphs.bandwidth, ns.stats.history.bwIn, SCALE_STEPS.bandwidth, bwColor, function(_, nowVal, hi)
+    if charts.bandwidth:IsShown() then
+        Kit.UpdateAreaChart(charts.bandwidth, ns.stats.history.bwIn, Kit.SCALE_STEPS.bandwidth, Kit.BwColor, function(_, nowVal, hi)
             return string.format("in %.1f  pk %.1f KB/s", nowVal, hi)
         end)
     end
-    if graphs.cpu:IsShown() then
-        updateScaledGraph(
-            graphs.cpu,
-            ns.stats.history.addonCpuMs,
-            SCALE_STEPS.cpu,
-            cpuColor,
-            function(_, nowVal, hi)
-                local appVal = cur.appCpuMs or 0
-                return string.format("add %.2f  app %.1f  pk %.1f", nowVal, appVal, hi)
-            end,
-            ns.stats.history.appCpuMs
-        )
+    if charts.cpu:IsShown() then
+        Kit.UpdateAreaChart(charts.cpu, ns.stats.history.addonCpuMs, Kit.SCALE_STEPS.cpu, Kit.CpuColor, function(_, nowVal, hi)
+            return string.format("add %.2f  app %.1f  pk %.1f", nowVal, cur.appCpuMs or 0, hi)
+        end, ns.stats.history.appCpuMs)
     end
-    if graphs.memory:IsShown() then
-        updateScaledGraph(graphs.memory, ns.stats.history.memMB, SCALE_STEPS.memory, memColor, function(lo, nowVal, hi)
+    if charts.memory:IsShown() then
+        Kit.UpdateAreaChart(charts.memory, ns.stats.history.memMB, Kit.SCALE_STEPS.memory, Kit.MemColor, function(lo, nowVal, hi)
             return string.format("%.0f-%.0f (%.1f MB)", lo, hi, nowVal)
         end)
     end
 
     if GameTooltip:IsOwned(mainFrame) then
-        populateTooltip()
+        populateTooltip(mainFrame)
     end
+end
+
+local function registerBlizzardSettings()
+    if not (Settings and Settings.RegisterCanvasLayoutCategory and Settings.RegisterAddOnCategory) then
+        return
+    end
+    local panel = CreateFrame("Frame", "IPStatsBlizzOptionsPanel")
+    panel.name = "IPStats"
+
+    local heading = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    heading:SetPoint("TOPLEFT", 16, -16)
+    heading:SetText("IPStats  v" .. ns.version)
+
+    local desc = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    desc:SetPoint("TOPLEFT", heading, "BOTTOMLEFT", 0, -6)
+    desc:SetTextColor(0.75, 0.80, 0.88)
+    desc:SetText("Real-time network, FPS, frame-time, freeze, and addon profiler HUD for WoW Forever.")
+
+    local openBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    openBtn:SetSize(190, 26)
+    openBtn:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -14)
+    openBtn:SetText("Open IPStats Dashboard")
+    openBtn:SetScript("OnClick", function()
+        if ns.dashboard then
+            ns.dashboard.Show()
+        end
+    end)
+
+    local function addCheck(yOffset, label, getter, setter)
+        local cb = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
+        cb:SetPoint("TOPLEFT", openBtn, "BOTTOMLEFT", 0, yOffset)
+        local text = cb.text or cb.Text or _G[cb:GetName() and (cb:GetName() .. "Text") or ""]
+        if not text then
+            text = cb:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+            text:SetPoint("LEFT", cb, "RIGHT", 4, 0)
+        end
+        text:SetText(label)
+        cb:SetScript("OnShow", function(self) self:SetChecked(getter()) end)
+        cb:SetScript("OnClick", function(self)
+            setter(self:GetChecked() and true or false)
+            UI.ApplyLayout()
+            UI.Refresh(ns.stats.current)
+        end)
+        return cb
+    end
+
+    addCheck(-14, "Show HUD overlay", function() return ns.db.visible end, function(v) ns.db.visible = v end)
+    addCheck(-42, "Compact single-line strip mode", function() return ns.db.compact end, function(v) ns.db.compact = v end)
+    addCheck(-70, "Lock HUD position", function() return ns.db.locked end, function(v) ns.db.locked = v end)
+    addCheck(-98, "Record session telemetry to SavedVariables", function() return ns.db.recorder.enabled end, function(v)
+        if v then ns.recorder.StartSession() else ns.recorder.StopSession() end
+    end)
+
+    local category = Settings.RegisterCanvasLayoutCategory(panel, "IPStats")
+    Settings.RegisterAddOnCategory(category)
+    UI.settingsCategory = category
 end
 
 local function buildUI()
@@ -704,55 +807,176 @@ local function buildUI()
     mainFrame:SetMovable(true)
     mainFrame:EnableMouse(true)
     mainFrame:RegisterForDrag("LeftButton")
+    Kit.ApplyFlatBackdrop(mainFrame, Kit.COLORS.bg, Kit.COLORS.border, 0.84)
 
-    if mainFrame.SetBackdrop then
-        mainFrame:SetBackdrop({
-            bgFile = "Interface\\Buttons\\WHITE8X8",
-            edgeFile = "Interface\\Buttons\\WHITE8X8",
-            tile = false,
-            edgeSize = 1,
-            insets = { left = 1, right = 1, top = 1, bottom = 1 },
-        })
-        mainFrame:SetBackdropColor(0.05, 0.07, 0.11, 0.78)
-        mainFrame:SetBackdropBorderColor(0.24, 0.32, 0.44, 0.90)
+    -- Header bar (Full mode)
+    headerBar = CreateFrame("Frame", nil, mainFrame)
+    headerBar:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", 1, -1)
+    headerBar:SetPoint("TOPRIGHT", mainFrame, "TOPRIGHT", -1, -1)
+    headerBar:SetHeight(HEADER_H)
+
+    local hBg = headerBar:CreateTexture(nil, "BACKGROUND")
+    hBg:SetAllPoints(headerBar)
+    hBg:SetColorTexture(unpack(Kit.COLORS.header))
+
+    local hLine = headerBar:CreateTexture(nil, "ARTWORK")
+    hLine:SetPoint("BOTTOMLEFT", headerBar, "BOTTOMLEFT", 0, 0)
+    hLine:SetPoint("BOTTOMRIGHT", headerBar, "BOTTOMRIGHT", 0, 0)
+    hLine:SetHeight(1)
+    hLine:SetColorTexture(unpack(Kit.COLORS.hairline))
+
+    local brandPip = headerBar:CreateTexture(nil, "ARTWORK")
+    brandPip:SetPoint("LEFT", headerBar, "LEFT", 7, 0)
+    brandPip:SetSize(3, 12)
+    brandPip:SetColorTexture(unpack(Kit.COLORS.accent))
+
+    local title = headerBar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    title:SetPoint("LEFT", brandPip, "RIGHT", 6, 0)
+    title:SetTextColor(Kit.COLORS.text[1], Kit.COLORS.text[2], Kit.COLORS.text[3])
+    Kit.SetFontSize(title, 11, "")
+    title:SetText("IPStats")
+
+    -- Clickable REC toggle pill
+    recBtn = CreateFrame("Button", nil, headerBar)
+    recBtn:SetPoint("LEFT", title, "RIGHT", 8, 0)
+    recBtn:SetSize(44, 16)
+    recDot = recBtn:CreateTexture(nil, "OVERLAY")
+    recDot:SetSize(6, 6)
+    recDot:SetPoint("LEFT", recBtn, "LEFT", 2, 0)
+    recText = recBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    recText:SetPoint("LEFT", recDot, "RIGHT", 4, 0)
+    Kit.SetFontSize(recText, 9, "")
+    recText:SetText("REC")
+    recBtn:SetScript("OnClick", function()
+        if ns.recorder.IsRecording() then
+            ns.recorder.StopSession()
+            ns.Print("Recording paused.")
+        else
+            ns.recorder.StartSession()
+            ns.Print("Started a new recording session.")
+        end
+        UI.Refresh(ns.stats.current)
+        if ns.dashboard and ns.dashboard.Refresh then ns.dashboard.Refresh() end
+    end)
+    recBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(ns.recorder.IsRecording() and "Recording active (click to stop)" or "Recording idle (click to start)", 0.9, 0.95, 1)
+        GameTooltip:Show()
+    end)
+    recBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    -- Header action buttons (right to left)
+    closeBtn = Kit.CreateButton(headerBar, 18, 16, "x", function()
+        ns.db.visible = false
+        UI.ApplyLayout()
+        ns.Print("HUD hidden. Click IPStats in the Addon Compartment or run /ipstats show.")
+    end, "Hide HUD")
+    closeBtn:SetPoint("RIGHT", headerBar, "RIGHT", -5, 0)
+
+    lockBtn = Kit.CreateButton(headerBar, 18, 16, "U", function()
+        ns.db.locked = not ns.db.locked
+        UI.ApplyLayout()
+    end, "Lock / Unlock HUD")
+    lockBtn:SetPoint("RIGHT", closeBtn, "LEFT", -3, 0)
+
+    dashBtn = Kit.CreateButton(headerBar, 18, 16, "D", function()
+        if ns.dashboard then
+            ns.dashboard.Toggle()
+        end
+    end, "Open Analytics Dashboard")
+    dashBtn:SetPoint("RIGHT", lockBtn, "LEFT", -3, 0)
+
+    compactBtn = Kit.CreateButton(headerBar, 18, 16, "-", function()
+        ns.db.compact = true
+        UI.ApplyLayout()
+        UI.Refresh(ns.stats.current)
+    end, "Switch to Compact Strip")
+    compactBtn:SetPoint("RIGHT", dashBtn, "LEFT", -3, 0)
+
+    -- Compact strip bar
+    compactBar = CreateFrame("Frame", nil, mainFrame)
+    compactBar:SetAllPoints(mainFrame)
+    compactBar:Hide()
+
+    cRecDot = compactBar:CreateTexture(nil, "OVERLAY")
+    cRecDot:SetSize(6, 6)
+    cRecDot:SetPoint("LEFT", compactBar, "LEFT", 8, 0)
+
+    cText = compactBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    cText:SetPoint("LEFT", cRecDot, "RIGHT", 6, 0)
+    Kit.SetFontSize(cText, 10, "")
+    cText:SetText("--")
+
+    cExpandBtn = Kit.CreateButton(compactBar, 18, 16, "+", function()
+        ns.db.compact = false
+        UI.ApplyLayout()
+        UI.Refresh(ns.stats.current)
+    end, "Expand to Full HUD")
+    cExpandBtn:SetPoint("RIGHT", compactBar, "RIGHT", -5, 0)
+
+    cDashBtn = Kit.CreateButton(compactBar, 18, 16, "D", function()
+        if ns.dashboard then
+            ns.dashboard.Toggle()
+        end
+    end, "Open Analytics Dashboard")
+    cDashBtn:SetPoint("RIGHT", cExpandBtn, "LEFT", -3, 0)
+
+    -- Full mode body container
+    fullBody = CreateFrame("Frame", nil, mainFrame)
+    fullBody:SetAllPoints(mainFrame)
+
+    local innerW = HUD_WIDTH - (PAD * 2)
+    local cardW = math.floor((innerW - CARD_GAP) / 2)
+
+    cards.fps  = createKpiCard(fullBody, cardW, "FPS")
+    cards.ping = createKpiCard(fullBody, cardW, "PING WORLD")
+    cards.net  = createKpiCard(fullBody, cardW, "NET LOSS")
+    cards.cpu  = createKpiCard(fullBody, cardW, "CPU ADDONS")
+
+    -- Status ribbon
+    local ribbon = CreateFrame("Frame", nil, fullBody, template)
+    ribbon:SetSize(innerW, 20)
+    Kit.ApplyFlatBackdrop(ribbon, Kit.COLORS.plotBg, Kit.COLORS.cardBorder)
+    fullBody.ribbon = ribbon
+
+    ribbonLeft = ribbon:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    ribbonLeft:SetPoint("LEFT", ribbon, "LEFT", 6, 0)
+    ribbonLeft:SetTextColor(0.70, 0.84, 0.96)
+    Kit.SetFontSize(ribbonLeft, 9, "")
+    ribbonLeft:SetText("BW --")
+
+    ribbonRight = ribbon:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    ribbonRight:SetPoint("RIGHT", ribbon, "RIGHT", -6, 0)
+    ribbonRight:SetJustifyH("RIGHT")
+    Kit.SetFontSize(ribbonRight, 9, "")
+    ribbonRight:SetText("Frz 0  Stut 0  Spk 0")
+
+    -- Interactive graph toggle pill bar
+    local pillBar = CreateFrame("Frame", nil, fullBody)
+    pillBar:SetSize(innerW, 18)
+    fullBody.pillBar = pillBar
+
+    local pillGap = 4
+    local pillW = math.floor((innerW - (pillGap * (#GRAPH_ORDER - 1))) / #GRAPH_ORDER)
+    for idx, spec in ipairs(GRAPH_ORDER) do
+        local key = spec.key
+        local pill = Kit.CreateButton(pillBar, pillW, 16, spec.pill, function()
+            ns.db.graphs[key] = not ns.db.graphs[key]
+            UI.ApplyLayout()
+            UI.Refresh(ns.stats.current)
+        end, "Toggle " .. spec.title .. " graph")
+        pill:SetPoint("LEFT", pillBar, "LEFT", (idx - 1) * (pillW + pillGap), 0)
+        Kit.SetFontSize(pill.label, 9, "")
+        graphPills[key] = pill
+
+        charts[key] = Kit.CreateAreaChart(fullBody, innerW, CHART_PLOT_H, spec.title, 60, spec.dual)
     end
-
-    titleText = mainFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    titleText:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", PADDING_X, -PADDING_Y)
-    titleText:SetTextColor(0.31, 0.76, 0.97)
-    titleText:SetText("IPStats")
-
-    recText = mainFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    recText:SetPoint("TOPRIGHT", mainFrame, "TOPRIGHT", -PADDING_X, -PADDING_Y)
-    recText:SetText("IDLE")
-    recText:SetTextColor(0.55, 0.60, 0.68)
-
-    recDot = mainFrame:CreateTexture(nil, "OVERLAY")
-    recDot:SetSize(7, 7)
-    recDot:SetPoint("RIGHT", recText, "LEFT", -4, 0)
-    recDot:SetColorTexture(0.45, 0.50, 0.58, 0.90)
-
-    rows.fps = createRow(mainFrame, "FPS")
-    rows.ping = createRow(mainFrame, "Ping H/W")
-    rows.packetloss = createRow(mainFrame, "Net Loss")
-    rows.bandwidth = createRow(mainFrame, "BW KB/s")
-    rows.freezes = createRow(mainFrame, "Freezes")
-    rows.memory = createRow(mainFrame, "Memory")
-    rows.cpu = createRow(mainFrame, "CPU Add/App")
-
-    graphs.fps = createScaledGraph(mainFrame, "FPS", false)
-    graphs.ping = createScaledGraph(mainFrame, "Ping", false)
-    graphs.frametime = createScaledGraph(mainFrame, "Frame ms", false)
-    graphs.bandwidth = createScaledGraph(mainFrame, "BW In", false)
-    graphs.cpu = createScaledGraph(mainFrame, "CPU ms", true)
-    graphs.memory = createScaledGraph(mainFrame, "Memory", false)
 
     mainFrame:SetScript("OnDragStart", function(self)
         if ns.db and not ns.db.locked then
             self:StartMoving()
         end
     end)
-
     mainFrame:SetScript("OnDragStop", function(self)
         self:StopMovingOrSizing()
         local point, _, relativePoint, x, y = self:GetPoint(1)
@@ -765,17 +989,53 @@ local function buildUI()
             }
         end
     end)
-
-    mainFrame:SetScript("OnEnter", function()
-        populateTooltip()
+    mainFrame:SetScript("OnEnter", function(self)
+        populateTooltip(self)
     end)
-
     mainFrame:SetScript("OnLeave", function()
-        GameTooltip:Hide()
+        if GameTooltip:IsOwned(mainFrame) then
+            GameTooltip:Hide()
+        end
     end)
 
     UI.ApplyPosition()
     UI.ApplyLayout()
+    registerBlizzardSettings()
+end
+
+-- Global Addon Compartment callbacks declared in IPStats.toc
+function IPStats_OnAddonCompartmentClick(_, buttonName)
+    if not ns.db then
+        return
+    end
+    if IsShiftKeyDown() then
+        ns.db.compact = not ns.db.compact
+        ns.db.visible = true
+        UI.ApplyLayout()
+        UI.Refresh(ns.stats.current)
+    elseif buttonName == "RightButton" then
+        if ns.dashboard then
+            ns.dashboard.Toggle()
+        end
+    else
+        ns.db.visible = not ns.db.visible
+        UI.ApplyLayout()
+        UI.Refresh(ns.stats.current)
+    end
+end
+
+function IPStats_OnAddonCompartmentEnter(_, menuButton)
+    GameTooltip:SetOwner(menuButton or UIParent, "ANCHOR_LEFT")
+    GameTooltip:ClearLines()
+    GameTooltip:AddDoubleLine("IPStats", "v" .. ns.version, 0.30, 0.76, 0.98, 0.7, 0.75, 0.82)
+    GameTooltip:AddLine("Left-Click: Toggle HUD", 0.85, 0.90, 0.95)
+    GameTooltip:AddLine("Right-Click: Open Analytics Dashboard", 0.85, 0.90, 0.95)
+    GameTooltip:AddLine("Shift-Click: Toggle Compact Strip", 0.85, 0.90, 0.95)
+    GameTooltip:Show()
+end
+
+function IPStats_OnAddonCompartmentLeave()
+    GameTooltip:Hide()
 end
 
 ns.RegisterCallback("ADDON_INITIALIZED", buildUI)

@@ -27,13 +27,14 @@ Inspired by [NetStats](https://www.curseforge.com/wow/addons/netstats), expanded
 
 ## Slash Commands
 
-Use `/ipstats` (or `/ips`):
+Use `/ipstats` (or `/ips`), click **IPStats** in the minimap Addon Compartment, or open **ESC → Options → AddOns → IPStats**:
 
+- `/ipstats dashboard | ui` — Open the 4-tab Analytics Dashboard (Overview, Top Addons, Sessions, Settings & API)
+- `/ipstats compact` — Toggle compact single-line strip mode
 - `/ipstats show | hide | toggle` — Show or hide the HUD
 - `/ipstats lock | unlock` — Lock or unlock window dragging
 - `/ipstats scale <0.6-2.0>` — Scale the HUD
-- `/ipstats hide <metric>` / `/ipstats showmetric <metric>` — Toggle `fps`, `ping`, `packetloss`, `bandwidth`, `freezes`, `memory`, `cpu`
-- `/ipstats hidegraph <graph>` / `/ipstats showgraph <graph>` — Toggle `fps`, `ping`, `frametime`, `bandwidth`, `cpu`, `memory`
+- `/ipstats hidegraph <graph>` / `/ipstats showgraph <graph>` — Toggle `fps`, `ping`, `frametime`, `bandwidth`, `cpu`, `memory` (or click the pills directly on the HUD)
 - `/ipstats probe test | reset` — Run a 3-packet self-whisper loopback diagnostic or reset loss counters
 - `/ipstats record start | stop | status | clear` — Manage SavedVariables session recording
 - `/ipstats stats | top | api` — Print live snapshot, top CPU/memory addons, or live client API audit

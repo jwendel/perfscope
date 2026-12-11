@@ -3,7 +3,7 @@ local addonName, ns = ...
 local Stats = {}
 ns.stats = Stats
 
-local HISTORY_SIZE = 42
+local HISTORY_SIZE = 60
 local FRAME_WINDOW_SIZE = 240
 local MEM_SCAN_INTERVAL = 10.0
 local LOADING_GRACE_SECONDS = 3.5
@@ -319,7 +319,7 @@ function Stats.RefreshAddonBreakdown()
     if hasMem then
         table.sort(memList, function(a, b) return a.kb > b.kb end)
         local topMem = {}
-        for i = 1, math.min(5, #memList) do
+        for i = 1, math.min(10, #memList) do
             topMem[i] = memList[i]
         end
         Stats.current.addonMemKB = totalMem
@@ -330,7 +330,7 @@ function Stats.RefreshAddonBreakdown()
     if hasCpu then
         table.sort(cpuList, function(a, b) return a.ms > b.ms end)
         local topCpu = {}
-        for i = 1, math.min(5, #cpuList) do
+        for i = 1, math.min(10, #cpuList) do
             topCpu[i] = cpuList[i]
         end
         Stats.current.topCpuAddons = topCpu
