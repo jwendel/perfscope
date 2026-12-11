@@ -1,0 +1,10 @@
+package-as: IPStats
+
+move-folders:
+  IPStats/IPStats: IPStats
+
+ignore:
+  - README.md
+  - scripts
+  - .gitignore
+  - .pkgmeta

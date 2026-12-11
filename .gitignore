@@ -1,0 +1,17 @@
+# OS / Editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Local build / packaging output
+.release/
+dist/
+*.zip
+
+# Local WoW SavedVariables exports if copied for analysis
+*.bak
+SavedVariables/
