@@ -79,6 +79,7 @@ Stats.history = {
     gcRateKBs = ns.NewRingBuffer(HISTORY_SIZE),
     lossPct = ns.NewRingBuffer(HISTORY_SIZE),
     eventFlags = ns.NewRingBuffer(HISTORY_SIZE),
+    timestamps = ns.NewRingBuffer(HISTORY_SIZE),
 }
 
 -- Rolling 5-minute (300s) history buffers for Dashboard synchronized diagnostics.
@@ -98,6 +99,7 @@ Stats.longHistory = {
     inCombat = ns.NewRingBuffer(LONG_HISTORY_SIZE),
     bgCapped = ns.NewRingBuffer(LONG_HISTORY_SIZE),
     eventFlags = ns.NewRingBuffer(LONG_HISTORY_SIZE),
+    timestamps = ns.NewRingBuffer(LONG_HISTORY_SIZE),
 }
 
 -- Chronological live incident feed (works even if SavedVariables recorder is paused).
@@ -388,7 +390,12 @@ local function cmpRecentAddonDesc(a, b)
     return a.peakMs > b.peakMs
 end
 
--- Fast per-addon CPU scan using C_AddOnProfiler (safe to run periodically).
+local addonCpuPool = {}
+local cpuListScratch = {}
+local topCpuScratch = {}
+local topSpikeScratch = {}
+
+-- Fast per-addon CPU scan using C_AddOnProfiler (safe to run periodically, pooled tables).
 function Stats.RefreshAddonCpu()
     local hasCpu = Stats.current.profilerEnabled
         and C_AddOnProfiler
@@ -405,7 +412,7 @@ function Stats.RefreshAddonCpu()
     local t0 = dbg and ns.DebugNowMs() or nil
 
     local count = getNumAddOns and getNumAddOns() or 0
-    local cpuList = {}
+    local nCpu = 0
     local mEnum = Enum.AddOnProfilerMetric
     local recentKey = mEnum.RecentAverageTime
     local sessionKey = mEnum.SessionAverageTime
@@ -459,44 +466,73 @@ function Stats.RefreshAddonCpu()
                 end
 
                 if recentMs > 0 or sessionMs > 0 or peakMs > 0 or over10 > 0 then
-                    table.insert(cpuList, {
-                        name = name,
-                        ms = recentMs,
-                        sessionMs = sessionMs,
-                        encounterMs = encounterMs,
-                        peakMs = peakMs,
-                        over10 = over10,
-                        over50 = over50,
-                        over100 = over100,
-                    })
+                    local rec = addonCpuPool[name]
+                    if not rec then
+                        rec = { name = name }
+                        addonCpuPool[name] = rec
+                    end
+                    rec.ms = recentMs
+                    rec.sessionMs = sessionMs
+                    rec.encounterMs = encounterMs
+                    rec.peakMs = peakMs
+                    rec.over10 = over10
+                    rec.over50 = over50
+                    rec.over100 = over100
+                    nCpu = nCpu + 1
+                    cpuListScratch[nCpu] = rec
                 end
             end
         end
     end
-
-    table.sort(cpuList, cmpCpuMsDesc)
-    local topCpu = {}
-    for i = 1, math.min(10, #cpuList) do
-        topCpu[i] = cpuList[i]
+    for i = nCpu + 1, #cpuListScratch do
+        cpuListScratch[i] = nil
     end
-    Stats.current.cpuAddonsAll = cpuList
-    Stats.current.topCpuAddons = topCpu
-    Stats.current.topSpikeAddons = Stats.GetTopSpikeAddons(10)
+
+    table.sort(cpuListScratch, cmpCpuMsDesc)
+    local topN = math.min(10, nCpu)
+    for i = 1, topN do
+        topCpuScratch[i] = cpuListScratch[i]
+    end
+    for i = topN + 1, #topCpuScratch do
+        topCpuScratch[i] = nil
+    end
+    Stats.current.cpuAddonsAll = cpuListScratch
+    Stats.current.topCpuAddons = topCpuScratch
+
+    -- Populate cached top spike offenders without per-scan table allocations
+    local nSpk = 0
+    for i = 1, nCpu do
+        local it = cpuListScratch[i]
+        if (it.over10 or 0) > 0 or (it.over50 or 0) > 0 or (it.over100 or 0) > 0 or (it.peakMs or 0) >= 20 then
+            nSpk = nSpk + 1
+            topSpikeScratch[nSpk] = it
+        end
+    end
+    for i = nSpk + 1, #topSpikeScratch do
+        topSpikeScratch[i] = nil
+    end
+    table.sort(topSpikeScratch, cmpSpikeSeverityDesc)
+    if nSpk > 10 then
+        for i = nSpk, 11, -1 do
+            topSpikeScratch[i] = nil
+        end
+    end
+    Stats.current.topSpikeAddons = topSpikeScratch
 
     -- Seed spike baselines only AFTER loading grace settles so login-time addon
     -- initialization spikes don't flood the live Incident Feed right after /reload.
     if not addonSpikesSeeded then
         if not Stats.IsInLoadingGrace() then
-            for i = 1, #cpuList do
-                local it = cpuList[i]
+            for i = 1, nCpu do
+                local it = cpuListScratch[i]
                 prevAddonOver50[it.name] = it.over50 or 0
                 prevAddonOver100[it.name] = it.over100 or 0
             end
-            addonSpikesSeeded = true
+            addonSpikesSeeded = (nCpu > 0)
         end
     else
-        for i = 1, #cpuList do
-            local it = cpuList[i]
+        for i = 1, nCpu do
+            local it = cpuListScratch[i]
             local o50 = it.over50 or 0
             local o100 = it.over100 or 0
             local d100 = o100 - (prevAddonOver100[it.name] or 0)
@@ -704,8 +740,8 @@ function Stats.SampleFullProfiler()
     sampleProfiler(Stats.current, true)
 end
 
-local function sampleContext(cur)
-    cur.inCombat = (InCombatLockdown and InCombatLockdown()) or (UnitAffectingCombat and UnitAffectingCombat("player")) or false
+local function refreshZoneAndGroupContext()
+    local cur = Stats.current
     local numGroup = GetNumGroupMembers and GetNumGroupMembers() or 0
     cur.groupSize = math.max(1, numGroup)
     cur.zone = GetRealZoneText() or GetZoneText() or "Unknown"
@@ -721,6 +757,13 @@ local function sampleContext(cur)
     if C_Map and C_Map.GetBestMapForUnit then
         local okMap, mapID = safeCall(C_Map.GetBestMapForUnit, "player")
         cur.uiMapID = okMap and mapID or nil
+    end
+end
+
+local function sampleContext(cur)
+    cur.inCombat = (InCombatLockdown and InCombatLockdown()) or (UnitAffectingCombat and UnitAffectingCombat("player")) or false
+    if cur.zone == "" or cur.zone == "Unknown" then
+        refreshZoneAndGroupContext()
     end
 end
 
@@ -955,6 +998,7 @@ local function takeSample()
         Stats.history.gcRateKBs:Push(cur.gcRateKBs or 0)
         Stats.history.lossPct:Push(lossPct)
         Stats.history.eventFlags:Push(evFlags)
+        Stats.history.timestamps:Push(now)
 
         -- Synchronized 5-minute timeline rings (pushed in lockstep so indices align 1:1!)
         Stats.longHistory.fps:Push(cur.fps)
@@ -972,6 +1016,7 @@ local function takeSample()
         Stats.longHistory.inCombat:Push(cur.inCombat and 1 or 0)
         Stats.longHistory.bgCapped:Push(isBg and 1 or 0)
         Stats.longHistory.eventFlags:Push(evFlags)
+        Stats.longHistory.timestamps:Push(now)
     end
 
     if dbg then
@@ -1081,6 +1126,13 @@ local function scanRecentIncidents(cur, buildAddonList)
     return recentFreezes, lastFreezeAge, lastFreezeMs, recentStutters, recentPingSpikes, recentStalls, recentCulprit, recentAddonList
 end
 
+local healthReportCache = {
+    rendering = { title = "RENDERING" },
+    network   = { title = "NETWORK" },
+    addons    = { title = "ADDONS CPU" },
+    memory    = { title = "UI LUA / GC" },
+}
+
 function Stats.GetHealthReport()
     local cur = Stats.current
     local probe = ns.probe and ns.probe.GetState() or nil
@@ -1170,36 +1222,31 @@ function Stats.GetHealthReport()
         mSecondary = gcRate >= 400 and string.format("High churn (+%.0f KB/s)", gcRate) or string.format("Elevated heap (%.0f MB)", memMB)
     end
 
-    return {
-        rendering = {
-            title = "RENDERING",
-            status = rStatus,
-            badge = rBadge,
-            primary = string.format("%.0f FPS  ±%.1fms", cur.fps, cur.frameJitterMs or 0),
-            secondary = rSecondary,
-        },
-        network = {
-            title = "NETWORK",
-            status = nStatus,
-            badge = nBadge,
-            primary = cur.worldPing > 0 and string.format("%dms  %.1f%%", cur.worldPing, lossPct) or "--ms  0.0%",
-            secondary = nSecondary,
-        },
-        addons = {
-            title = "ADDONS CPU",
-            status = aStatus,
-            badge = aBadge,
-            primary = cur.profilerEnabled and string.format("%.2fms  App %.1f", cpuMs, cur.appCpuMs or 0) or "n/a",
-            secondary = aSecondary,
-        },
-        memory = {
-            title = "UI LUA / GC",
-            status = mStatus,
-            badge = mBadge,
-            primary = string.format("%.1f MB", memMB),
-            secondary = mSecondary,
-        },
-    }
+    local r = healthReportCache.rendering
+    r.status = rStatus
+    r.badge = rBadge
+    r.primary = string.format("%.0f FPS  ±%.1fms", cur.fps, cur.frameJitterMs or 0)
+    r.secondary = rSecondary
+
+    local n = healthReportCache.network
+    n.status = nStatus
+    n.badge = nBadge
+    n.primary = cur.worldPing > 0 and string.format("%dms  %.1f%%", cur.worldPing, lossPct) or "--ms  0.0%"
+    n.secondary = nSecondary
+
+    local a = healthReportCache.addons
+    a.status = aStatus
+    a.badge = aBadge
+    a.primary = cur.profilerEnabled and string.format("%.2fms  App %.1f", cpuMs, cur.appCpuMs or 0) or "n/a"
+    a.secondary = aSecondary
+
+    local m = healthReportCache.memory
+    m.status = mStatus
+    m.badge = mBadge
+    m.primary = string.format("%.1f MB", memMB)
+    m.secondary = mSecondary
+
+    return healthReportCache
 end
 
 -- Lazily build structured tooltip rows only when a health card is actually hovered.
@@ -1452,10 +1499,15 @@ end
 
 ns.RegisterWoWEvent("PLAYER_ENTERING_WORLD", function()
     suppressFreezesForLoading()
+    refreshZoneAndGroupContext()
     if not Stats.environment.clientVersion then
         Stats.CaptureEnvironment()
     end
 end)
+ns.RegisterWoWEvent("ZONE_CHANGED_NEW_AREA", refreshZoneAndGroupContext)
+ns.RegisterWoWEvent("ZONE_CHANGED", refreshZoneAndGroupContext)
+ns.RegisterWoWEvent("ZONE_CHANGED_INDOORS", refreshZoneAndGroupContext)
+ns.RegisterWoWEvent("GROUP_ROSTER_UPDATE", refreshZoneAndGroupContext)
 ns.RegisterWoWEvent("LOADING_SCREEN_ENABLED", suppressFreezesForLoadingStart)
 ns.RegisterWoWEvent("LOADING_SCREEN_DISABLED", suppressFreezesForLoading)
 
@@ -1473,6 +1525,7 @@ end)
 
 ns.RegisterCallback("PLAYER_READY", function()
     suppressFreezesForLoading()
+    refreshZoneAndGroupContext()
     Stats.CaptureEnvironment()
     takeSample()
     Stats.RunApiAudit()

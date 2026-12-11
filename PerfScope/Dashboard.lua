@@ -58,7 +58,7 @@ local scaleValText, alphaValText, alphaSlider, auditText, debugToggleBtn = nil, 
 local diagVals = {}
 for i = 1, 9 do diagVals[i] = {} end
 local diagAppCpuVals, diagHomePingVals, diagBwOutVals = {}, {}, {}
-local diagEvFlags, diagTimeLabels = {}, {}
+local diagEvFlags, diagTimestamps = {}, {}
 local diagCombatFlags, diagBgCapFlags = {}, {}
 local replayVals, replayBgVals, replayTimeLabels, replayEvFlags = {}, {}, {}, {}
 local replayBuckets = {}
@@ -81,16 +81,19 @@ local function formatDuration(sec)
 end
 
 local function formatAgo(sec)
+    if ns.uiKit and ns.uiKit.FormatAgo then
+        return ns.uiKit.FormatAgo(sec)
+    end
     sec = math.max(0, sec or 0)
-    if sec <= 0 then
+    if sec < 0.5 then
         return "now"
     elseif sec >= 60 then
         local whole = math.floor(sec + 0.5)
-        return string.format("-%dm %02ds", math.floor(whole / 60), whole % 60)
-    elseif sec == math.floor(sec) then
-        return string.format("-%ds", sec)
+        return string.format("%dm %02ds ago", math.floor(whole / 60), whole % 60)
+    elseif sec < 10 then
+        return string.format("%.1fs ago", sec)
     end
-    return string.format("-%.1fs", sec)
+    return string.format("%ds ago", math.floor(sec + 0.5))
 end
 
 local function formatCompactSpan(sec)
@@ -289,6 +292,7 @@ local function extractDiagnosticsWindow(lh, maxCols, bucketSize)
     local hasFlag = ns.stats and ns.stats.HasEventFlag
 
     local evData = evRing.values
+    local tsData = lh.timestamps and lh.timestamps.values or nil
     local cbData = lh.inCombat.values
     local bgData = lh.bgCapped.values
     local fpsData = lh.fps.values
@@ -315,6 +319,7 @@ local function extractDiagnosticsWindow(lh, maxCols, bucketSize)
             local slot = base + startIdx + i - 1
             if slot <= 0 then slot = slot + cap end
             diagEvFlags[i] = evData[slot] or 0
+            diagTimestamps[i] = tsData and tsData[slot] or nil
             diagCombatFlags[i] = cbData[slot] or 0
             diagBgCapFlags[i] = bgData[slot] or 0
             d1[i] = fpsData[slot] or 0
@@ -341,6 +346,7 @@ local function extractDiagnosticsWindow(lh, maxCols, bucketSize)
         if s0 < 1 then s0 = 1 end
 
         local evAcc, cbAcc, bgAcc = 0, 0, 0
+        local tsMax = nil
         local fpsMin = nil
         local frmMax, jitMax, wpMax, hpMax, lsMax = 0, 0, 0, 0, 0
         local biMax, boMax, acMax, apMax, mmMax, gcMax = 0, 0, 0, 0, 0, 0
@@ -364,6 +370,10 @@ local function extractDiagnosticsWindow(lh, maxCols, bucketSize)
             end
             if (cbData[slot] or 0) > cbAcc then cbAcc = 1 end
             if (bgData[slot] or 0) > bgAcc then bgAcc = 1 end
+            if tsData then
+                local tv = tsData[slot]
+                if tv and (tsMax == nil or tv > tsMax) then tsMax = tv end
+            end
 
             local fv = fpsData[slot] or 0
             if fv > 0 and (fpsMin == nil or fv < fpsMin) then fpsMin = fv end
@@ -381,6 +391,7 @@ local function extractDiagnosticsWindow(lh, maxCols, bucketSize)
         end
 
         diagEvFlags[b] = evAcc
+        diagTimestamps[b] = tsMax
         diagCombatFlags[b] = cbAcc
         diagBgCapFlags[b] = bgAcc
         d1[b] = fpsMin or 0
@@ -408,8 +419,8 @@ end
 local function fmtGridJitter(_, nowVal, hi)
     return string.format("now ±%.1f  pk ±%.1f ms", nowVal, hi)
 end
-local function fmtGridPing(_, nowVal, hi, _, cur)
-    return string.format("H:%d  W:%.0f  pk %.0f ms", cur.homePing or 0, nowVal, hi)
+local function fmtGridPing(_, nowVal, hi, _, homePing)
+    return string.format("H:%d  W:%.0f  pk %.0f ms", homePing or 0, nowVal, hi)
 end
 local function fmtGridLoss(_, nowVal, hi)
     return string.format("now %.1f%%  pk %.1f%%", nowVal, hi)
@@ -417,8 +428,8 @@ end
 local function fmtGridBw(_, nowVal, hi)
     return string.format("now %.1f  pk %.1f KB/s", nowVal, hi)
 end
-local function fmtGridCpu(_, nowVal, _, _, cur)
-    return string.format("|cff42e080add|r %.2f  |cff6bb8ffapp|r %.1f", nowVal, cur.appCpuMs or 0)
+local function fmtGridCpu(_, nowVal, _, _, appCpuMs)
+    return string.format("|cff42e080add|r %.2f  |cff6bb8ffapp|r %.1f", nowVal, appCpuMs or 0)
 end
 local function fmtGridMem(_, nowVal, hi)
     return string.format("now %.1f  max %.0f MB", nowVal, hi)
@@ -436,19 +447,25 @@ local function onDiagSyncTooltip(group, colIdx, plot)
         return
     end
     local stepSec = c1._sampleStepSec or 1
-    local agoSec = (c1.numCols - colIdx) * stepSec
-    local timeLbl = c1._colTimeLabels[colIdx] or formatAgo(agoSec)
     local flags = c1._colFlags[colIdx] or 0
     local sampleCount = c1._lastSeriesCount or 0
     local dataIdx = colIdx - (c1.numCols - sampleCount)
     local tagStr = ""
     local homePingV, bwOutV = 0, 0
+    local capturedAt = nil
+    local prevCapturedAt = nil
     if dataIdx >= 1 and dataIdx <= sampleCount then
         if diagCombatFlags[dataIdx] == 1 then tagStr = tagStr .. " [Combat]" end
         if diagBgCapFlags[dataIdx] == 1 then tagStr = tagStr .. " [BG Cap]" end
         homePingV = diagHomePingVals[dataIdx] or 0
         bwOutV = diagBwOutVals[dataIdx] or 0
+        capturedAt = diagTimestamps[dataIdx]
+        if dataIdx > 1 then
+            prevCapturedAt = diagTimestamps[dataIdx - 1]
+        end
     end
+    local agoSec = capturedAt and math.max(0, GetTime() - capturedAt) or ((c1.numCols - colIdx) * stepSec)
+    local timeLbl = formatAgo(agoSec)
 
     local Kit = ns.uiKit
     GameTooltip:SetOwner(plot, "ANCHOR_CURSOR")
@@ -497,7 +514,8 @@ local function onDiagSyncTooltip(group, colIdx, plot)
         local incList = ns.stats and ns.stats.incidents or nil
         if incList and #incList > 0 then
             local targetEpoch = time() - agoSec
-            local tol = math.max(stepSec, 2.5)
+            local bucketSpan = (capturedAt and prevCapturedAt and capturedAt > prevCapturedAt) and (capturedAt - prevCapturedAt) or stepSec
+            local tol = math.max(bucketSpan, 2.5)
             local shown = 0
             for i = #incList, 1, -1 do
                 local it = incList[i]
@@ -524,6 +542,11 @@ local function formatIncidentKind(kind)
     return "|cff4fc3f7" .. tostring(kind) .. "|r"
 end
 
+local HEALTH_KEYS = { "rendering", "network", "addons", "memory" }
+local lastDiagSpanPoll, lastDiagSpanCap = nil, nil
+local lastIncCount, lastIncTail = -1, nil
+local lastFooterEnv, lastFooterZone = nil, nil
+
 local function refreshDiagnostics()
     local Kit = ns.uiKit
     local cur = ns.stats.current
@@ -535,107 +558,127 @@ local function refreshDiagnostics()
 
     -- 1. Subsystem Health Cards
     local report = ns.stats.GetHealthReport()
-    local keys = { "rendering", "network", "addons", "memory" }
-    for _, key in ipairs(keys) do
+    for idx = 1, 4 do
+        local key = HEALTH_KEYS[idx]
         local card = healthCards[key]
         local info = report[key]
         if card and info then
-            local col = statusColor(info.status)
-            card.accent:SetColorTexture(col[1], col[2], col[3], 0.95)
-            card.title:SetText(info.title)
-            card.badge:SetText(info.badge)
-            card.badge:SetTextColor(col[1], col[2], col[3])
-            card.primary:SetText(info.primary)
-            card.primary:SetTextColor(Kit.COLORS.text[1], Kit.COLORS.text[2], Kit.COLORS.text[3])
-            card.secondary:SetText(info.secondary)
-            card.titleText = info.title
-            card.badgeText = info.badge
-            card.statusKey = info.status
+            if card.statusKey ~= info.status then
+                local col = statusColor(info.status)
+                card.accent:SetColorTexture(col[1], col[2], col[3], 0.95)
+                card.badge:SetTextColor(col[1], col[2], col[3])
+                card.statusKey = info.status
+            end
+            if card.titleText ~= info.title then
+                card.title:SetText(info.title)
+                card.titleText = info.title
+            end
+            if card.badgeText ~= info.badge then
+                card.badge:SetText(info.badge)
+                card.badgeText = info.badge
+            end
+            if card._lastPrimary ~= info.primary then
+                card.primary:SetText(info.primary)
+                card.primary:SetTextColor(Kit.COLORS.text[1], Kit.COLORS.text[2], Kit.COLORS.text[3])
+                card._lastPrimary = info.primary
+            end
+            if card._lastSecondary ~= info.secondary then
+                card.secondary:SetText(info.secondary)
+                card._lastSecondary = info.secondary
+            end
             card.healthKey = key
         end
     end
 
-    -- 2. Timeframe button labels & highlights (adapt automatically to Poll Rate & Live History)
+    -- 2. Timeframe button labels & highlights (reformatted only when Poll Rate or Diag History changes)
     local sampleInterval = (ns.db and ns.db.sampleInterval) or 1.0
     local longCap = (ns.stats and ns.stats.GetLongHistorySize and ns.stats.GetLongHistorySize()) or 300
     local fullBucket = math.max(1, math.ceil(longCap / DIAG_COLS))
     local midBucket = math.min(fullBucket, math.max(1, math.floor(fullBucket / 2)))
 
-    local nearSpan = DIAG_COLS * sampleInterval
-    local midSpan = (DIAG_COLS * midBucket) * sampleInterval
-    local fullSpan = (DIAG_COLS * fullBucket) * sampleInterval
+    if lastDiagSpanPoll ~= sampleInterval or lastDiagSpanCap ~= longCap then
+        lastDiagSpanPoll = sampleInterval
+        lastDiagSpanCap = longCap
+        local nearSpan = DIAG_COLS * sampleInterval
+        local midSpan = (DIAG_COLS * midBucket) * sampleInterval
+        local fullSpan = (DIAG_COLS * fullBucket) * sampleInterval
 
-    if diagHintText then
-        local pollLbl = sampleInterval == math.floor(sampleInterval) and string.format("%ds", sampleInterval) or string.format("%.1fs", sampleInterval)
-        diagHintText:SetText(string.format("All 9 Timelines @ %s  |cff607286(hover any chart to scrub synced; zoom right ->)|r", pollLbl))
+        if diagHintText then
+            local pollLbl = sampleInterval == math.floor(sampleInterval) and string.format("%ds", sampleInterval) or string.format("%.1fs", sampleInterval)
+            diagHintText:SetText(string.format("All 9 Timelines @ %s  |cff607286(hover any chart to scrub synced; zoom right ->)|r", pollLbl))
+        end
+        if diagRangeButtons.near then diagRangeButtons.near.label:SetText(formatCompactSpan(nearSpan)) end
+        if diagRangeButtons.mid then diagRangeButtons.mid.label:SetText(formatCompactSpan(midSpan)) end
+        if diagRangeButtons.full then diagRangeButtons.full.label:SetText(formatCompactSpan(fullSpan)) end
     end
-    if diagRangeButtons.near then diagRangeButtons.near.label:SetText(formatCompactSpan(nearSpan)) end
-    if diagRangeButtons.mid then diagRangeButtons.mid.label:SetText(formatCompactSpan(midSpan)) end
-    if diagRangeButtons.full then diagRangeButtons.full.label:SetText(formatCompactSpan(fullSpan)) end
     for k, btn in pairs(diagRangeButtons) do
         btn:SetActive(k == diagRange)
     end
 
-    -- 3. All 9 synchronized charts (single fused pass across all 15 lockstep rings)
+    -- 3. All 9 synchronized charts (single fused pass across all 16 lockstep rings, scalar ctx for zero-alloc summaries)
     local bucketSize = (diagRange == "full") and fullBucket or ((diagRange == "mid") and midBucket or 1)
     local stepSec = bucketSize * sampleInterval
     local count = extractDiagnosticsWindow(lh, DIAG_COLS, bucketSize)
-
-    for i = 1, count do
-        diagTimeLabels[i] = formatAgo((count - i) * stepSec)
-    end
     diagCharts[1]._lastSeriesCount = count
 
-    Kit.UpdateAreaChartFromArrays(diagCharts[1], diagVals[1], count, Kit.SCALE_STEPS.fps, Kit.FpsColor, fmtGridFps, nil, diagEvFlags, diagTimeLabels, cur, stepSec)
-    Kit.UpdateAreaChartFromArrays(diagCharts[2], diagVals[2], count, Kit.SCALE_STEPS.frametime, Kit.FrameTimeColor, fmtGridFrame, nil, diagEvFlags, diagTimeLabels, cur, stepSec)
-    Kit.UpdateAreaChartFromArrays(diagCharts[3], diagVals[3], count, Kit.SCALE_STEPS.jitter, Kit.JitterColor, fmtGridJitter, nil, diagEvFlags, diagTimeLabels, nil, stepSec)
-    Kit.UpdateAreaChartFromArrays(diagCharts[4], diagVals[4], count, Kit.SCALE_STEPS.ping, Kit.PingColor, fmtGridPing, nil, diagEvFlags, diagTimeLabels, cur, stepSec)
-    Kit.UpdateAreaChartFromArrays(diagCharts[5], diagVals[5], count, Kit.SCALE_STEPS.loss, Kit.LossColor, fmtGridLoss, nil, diagEvFlags, diagTimeLabels, nil, stepSec)
-    Kit.UpdateAreaChartFromArrays(diagCharts[6], diagVals[6], count, Kit.SCALE_STEPS.bandwidth, Kit.BwColor, fmtGridBw, nil, diagEvFlags, diagTimeLabels, cur, stepSec)
-    Kit.UpdateAreaChartFromArrays(diagCharts[7], diagVals[7], count, Kit.SCALE_STEPS.cpu, Kit.CpuColor, fmtGridCpu, diagAppCpuVals, diagEvFlags, diagTimeLabels, cur, stepSec)
-    Kit.UpdateAreaChartFromArrays(diagCharts[8], diagVals[8], count, Kit.SCALE_STEPS.memory, Kit.MemColor, fmtGridMem, nil, diagEvFlags, diagTimeLabels, nil, stepSec)
-    Kit.UpdateAreaChartFromArrays(diagCharts[9], diagVals[9], count, Kit.SCALE_STEPS.gcRate, Kit.GcRateColor, fmtGridGc, nil, diagEvFlags, diagTimeLabels, cur, stepSec)
+    Kit.UpdateAreaChartFromArrays(diagCharts[1], diagVals[1], count, Kit.SCALE_STEPS.fps, Kit.FpsColor, fmtGridFps, nil, diagEvFlags, nil, nil, stepSec)
+    Kit.UpdateAreaChartFromArrays(diagCharts[2], diagVals[2], count, Kit.SCALE_STEPS.frametime, Kit.FrameTimeColor, fmtGridFrame, nil, diagEvFlags, nil, nil, stepSec)
+    Kit.UpdateAreaChartFromArrays(diagCharts[3], diagVals[3], count, Kit.SCALE_STEPS.jitter, Kit.JitterColor, fmtGridJitter, nil, diagEvFlags, nil, nil, stepSec)
+    Kit.UpdateAreaChartFromArrays(diagCharts[4], diagVals[4], count, Kit.SCALE_STEPS.ping, Kit.PingColor, fmtGridPing, nil, diagEvFlags, nil, cur.homePing or 0, stepSec)
+    Kit.UpdateAreaChartFromArrays(diagCharts[5], diagVals[5], count, Kit.SCALE_STEPS.loss, Kit.LossColor, fmtGridLoss, nil, diagEvFlags, nil, nil, stepSec)
+    Kit.UpdateAreaChartFromArrays(diagCharts[6], diagVals[6], count, Kit.SCALE_STEPS.bandwidth, Kit.BwColor, fmtGridBw, nil, diagEvFlags, nil, nil, stepSec)
+    Kit.UpdateAreaChartFromArrays(diagCharts[7], diagVals[7], count, Kit.SCALE_STEPS.cpu, Kit.CpuColor, fmtGridCpu, diagAppCpuVals, diagEvFlags, nil, cur.appCpuMs or 0, stepSec)
+    Kit.UpdateAreaChartFromArrays(diagCharts[8], diagVals[8], count, Kit.SCALE_STEPS.memory, Kit.MemColor, fmtGridMem, nil, diagEvFlags, nil, nil, stepSec)
+    Kit.UpdateAreaChartFromArrays(diagCharts[9], diagVals[9], count, Kit.SCALE_STEPS.gcRate, Kit.GcRateColor, fmtGridGc, nil, diagEvFlags, nil, nil, stepSec)
 
-    -- 4. Live Incident Feed (newest 4 problems/events)
+    -- 4. Live Incident Feed (rebuilt only when an incident is added or cleared)
     local inc = ns.stats.incidents or {}
+    local incCount = #inc
+    local incTail = incCount > 0 and inc[incCount] or nil
     local probe = ns.probe and ns.probe.GetState() or nil
-    local hasClearable = (#inc > 0) or (probe and (probe.lossPct or 0) > 0)
+    local hasClearable = (incCount > 0) or (probe and (probe.lossPct or 0) > 0)
     if clearIncBtn then
         clearIncBtn:SetShown(hasClearable)
     end
-    if #inc == 0 then
-        incidentText:SetText("|cff42e080No freezes, stutters, ping spikes, socket stalls, or >50ms addon spikes detected.|r")
-    else
-        local lines = {}
-        local startIdx = math.max(1, #inc - 3)
-        for i = #inc, startIdx, -1 do
-            local it = inc[i]
-            local msg = tostring(it.message or "")
-            if #msg > 44 then
-                msg = msg:sub(1, 41) .. "..."
+    if lastIncCount ~= incCount or lastIncTail ~= incTail then
+        lastIncCount = incCount
+        lastIncTail = incTail
+        if incCount == 0 then
+            incidentText:SetText("|cff42e080No freezes, stutters, ping spikes, socket stalls, or >50ms addon spikes detected.|r")
+        else
+            local lines = {}
+            local startIdx = math.max(1, incCount - 3)
+            for i = incCount, startIdx, -1 do
+                local it = inc[i]
+                local msg = tostring(it.message or "")
+                if #msg > 44 then
+                    msg = msg:sub(1, 41) .. "..."
+                end
+                table.insert(lines, string.format("|cff6b7d94[+%s]|r %s %s", formatDuration(it.offsetSec), formatIncidentKind(it.kind), msg))
             end
-            table.insert(lines, string.format("|cff6b7d94[+%s]|r %s %s", formatDuration(it.offsetSec), formatIncidentKind(it.kind), msg))
+            incidentText:SetText(table.concat(lines, "\n"))
         end
-        incidentText:SetText(table.concat(lines, "\n"))
     end
 
-    -- 5. Compact System Footer
-    local rsNum = tonumber(env.renderScale)
-    local scaleStr = rsNum and string.format("%d%%", math.floor(rsNum * 100 + 0.5)) or "100%"
-    local vsyncStr = env.vsync == "1" and "On" or (env.vsync == "0" and "Off" or "?")
-    local nagleStr = env.disableServerNagle == "1" and "Off" or (env.disableServerNagle == "0" and "On" or "?")
-    local footerStr = string.format(
-        "|cff8fa2b8%s (%s)|r  |  %s  |  %s %s %s  |  FPS %s (bg %s) VSync %s  |  Nagle %s SQW %s  |  Zone %s  |  AddOns %s/%s",
-        tostring(env.clientVersion or "?"), tostring(env.interfaceVersion or "?"),
-        tostring(env.region or "?"),
-        tostring(env.gxApi or "?"), tostring(env.physicalRes or "?"), scaleStr,
-        tostring(env.maxFPS or "0"), tostring(env.maxFPSBk or "0"), vsyncStr,
-        nagleStr, tostring(env.spellQueueWindow or "?"),
-        tostring(cur.zone or "?"),
-        tostring(env.loadedAddOns or "?"), tostring(env.totalAddOns or "?")
-    )
-    if envFooterText._lastText ~= footerStr then
-        envFooterText._lastText = footerStr
+    -- 5. Compact System Footer (reformatted only when environment or zone changes)
+    local zoneStr = cur.zone or "?"
+    if lastFooterEnv ~= env or lastFooterZone ~= zoneStr then
+        lastFooterEnv = env
+        lastFooterZone = zoneStr
+        local rsNum = tonumber(env.renderScale)
+        local scaleStr = rsNum and string.format("%d%%", math.floor(rsNum * 100 + 0.5)) or "100%"
+        local vsyncStr = env.vsync == "1" and "On" or (env.vsync == "0" and "Off" or "?")
+        local nagleStr = env.disableServerNagle == "1" and "Off" or (env.disableServerNagle == "0" and "On" or "?")
+        local footerStr = string.format(
+            "|cff8fa2b8%s (%s)|r  |  %s  |  %s %s %s  |  FPS %s (bg %s) VSync %s  |  Nagle %s SQW %s  |  Zone %s  |  AddOns %s/%s",
+            tostring(env.clientVersion or "?"), tostring(env.interfaceVersion or "?"),
+            tostring(env.region or "?"),
+            tostring(env.gxApi or "?"), tostring(env.physicalRes or "?"), scaleStr,
+            tostring(env.maxFPS or "0"), tostring(env.maxFPSBk or "0"), vsyncStr,
+            nagleStr, tostring(env.spellQueueWindow or "?"),
+            tostring(zoneStr),
+            tostring(env.loadedAddOns or "?"), tostring(env.totalAddOns or "?")
+        )
         envFooterText:SetText(footerStr)
     end
 end

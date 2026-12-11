@@ -330,6 +330,19 @@ function Kit.FormatEventFlags(flags)
     return table.concat(tags, ", ")
 end
 
+function Kit.FormatAgo(secsAgo)
+    secsAgo = math.max(0, secsAgo or 0)
+    if secsAgo < 0.5 then
+        return "now"
+    elseif secsAgo >= 60 then
+        local whole = math.floor(secsAgo + 0.5)
+        return string.format("%dm %02ds ago", math.floor(whole / 60), whole % 60)
+    elseif secsAgo < 10 then
+        return string.format("%.1fs ago", secsAgo)
+    end
+    return string.format("%ds ago", math.floor(secsAgo + 0.5))
+end
+
 local function showSingleChartTooltip(chart, colIdx, plot)
     if not chart._colHasData[colIdx] then
         if GameTooltip:IsOwned(plot) then
@@ -342,15 +355,11 @@ local function showSingleChartTooltip(chart, colIdx, plot)
     local flags = chart._colFlags[colIdx] or 0
     local timeLbl = chart._colTimeLabels[colIdx]
     if not timeLbl then
-        local secsAgo = (chart.numCols - colIdx) * (chart._sampleStepSec or 1)
-        if secsAgo <= 0 then
-            timeLbl = "now"
-        elseif secsAgo >= 60 then
-            timeLbl = string.format("-%dm %02ds ago", math.floor(secsAgo / 60), math.floor(secsAgo % 60))
-        elseif secsAgo == math.floor(secsAgo) then
-            timeLbl = string.format("-%ds ago", secsAgo)
+        local capturedAt = chart._colTimestamps and chart._colTimestamps[colIdx] or nil
+        if capturedAt and capturedAt > 0 then
+            timeLbl = Kit.FormatAgo(GetTime() - capturedAt)
         else
-            timeLbl = string.format("-%.1fs ago", secsAgo)
+            timeLbl = Kit.FormatAgo((chart.numCols - colIdx) * (chart._sampleStepSec or 1))
         end
     end
 
@@ -540,6 +549,7 @@ function Kit.CreateAreaChart(parent, totalW, plotH, title, numCols, dualLayer, o
     container._colBgVals = {}
     container._colFlags = {}
     container._colTimeLabels = {}
+    container._colTimestamps = {}
     container._sampleStepSec = 1
 
     for i = 1, cols do
@@ -731,6 +741,38 @@ local function setTextCached(fs, text)
     end
 end
 
+local function updateChartSummaryCached(chart, hasData, summaryFmt, observedMin, latest, fgMax, bgMax, ctx)
+    if not (hasData and summaryFmt) then
+        chart._sumValid = false
+        setTextCached(chart.summary, "--")
+        return
+    end
+    local isTableCtx = (type(ctx) == "table")
+    local qMin = math.floor((observedMin or 0) * 100 + 0.5)
+    local qNow = math.floor((latest or 0) * 100 + 0.5)
+    local qMax = math.floor((fgMax or 0) * 100 + 0.5)
+    local qBg = math.floor((bgMax or 0) * 100 + 0.5)
+    local qCtx = type(ctx) == "number" and math.floor(ctx * 10 + 0.5) or ctx
+    if not isTableCtx and chart._sumValid
+        and chart._sumFmt == summaryFmt
+        and chart._sumMin == qMin
+        and chart._sumNow == qNow
+        and chart._sumMax == qMax
+        and chart._sumBg == qBg
+        and chart._sumCtx == qCtx
+    then
+        return
+    end
+    chart._sumValid = not isTableCtx
+    chart._sumFmt = summaryFmt
+    chart._sumMin = qMin
+    chart._sumNow = qNow
+    chart._sumMax = qMax
+    chart._sumBg = qBg
+    chart._sumCtx = qCtx
+    setTextCached(chart.summary, summaryFmt(observedMin or 0, latest, fgMax, bgMax, ctx))
+end
+
 local function setColorCached(tex, r, g, b, a)
     if tex._cr ~= r or tex._cg ~= g or tex._cb ~= b or tex._ca ~= a then
         tex._cr, tex._cg, tex._cb, tex._ca = r, g, b, a
@@ -745,7 +787,7 @@ local function setTextColorCached(fs, r, g, b)
     end
 end
 
-function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing, ctx, eventRing)
+function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing, ctx, eventRing, timeRing)
     local dbg = ns.db and ns.db.debug
     local t0 = dbg and ns.DebugNowMs() or nil
 
@@ -793,6 +835,14 @@ function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing, ct
         evBase = eventRing.head - evCount
     end
 
+    local tsVals, tsCount, tsCap, tsBase = nil, 0, 1, 0
+    if timeRing and timeRing.count > 0 then
+        tsVals = timeRing.values
+        tsCount = timeRing.count
+        tsCap = timeRing.capacity
+        tsBase = timeRing.head - tsCount
+    end
+
     local observedMax = math.max(fgMax, bgMax)
     local ceiling = Kit.SnapCeiling(observedMax, steps)
     if chart._lastCeiling ~= ceiling then
@@ -801,11 +851,7 @@ function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing, ct
         chart.midLbl:SetText(Kit.FormatAxisTick(ceiling / 2))
     end
 
-    if count > 0 and summaryFmt and (not ignoreZero or observedMin ~= nil) then
-        setTextCached(chart.summary, summaryFmt(observedMin or 0, latest, fgMax, bgMax, ctx))
-    else
-        setTextCached(chart.summary, "--")
-    end
+    updateChartSummaryCached(chart, count > 0 and (not ignoreZero or observedMin ~= nil), summaryFmt, observedMin, latest, fgMax, bgMax, ctx)
 
     local maxH = chart.plotH - 2
     local offset = cols - count
@@ -898,12 +944,24 @@ function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing, ct
             end
             chart._colFlags[i] = evFlag
             updateEventTick(evTick, evFlag)
+
+            local tsVal = nil
+            if tsVals then
+                local tsIdx = tsCount - (count - idx)
+                if tsIdx >= 1 and tsIdx <= tsCount then
+                    local tslot = tsBase + tsIdx
+                    if tslot <= 0 then tslot = tslot + tsCap end
+                    tsVal = tsVals[tslot]
+                end
+            end
+            chart._colTimestamps[i] = tsVal
         else
             chart._colHasData[i] = false
             chart._colVals[i] = nil
             chart._colBgVals[i] = nil
             chart._colFlags[i] = 0
             chart._colTimeLabels[i] = nil
+            chart._colTimestamps[i] = nil
             updateEventTick(evTick, 0)
             local c1 = hideBarTexture(fill)
             local c2 = hideBarTexture(capTex)
@@ -961,11 +1019,7 @@ function Kit.UpdateAreaChartFromArrays(chart, vals, count, steps, colorFn, summa
         chart.midLbl:SetText(Kit.FormatAxisTick(ceiling / 2))
     end
 
-    if count > 0 and summaryFmt then
-        chart.summary:SetText(summaryFmt(observedMin or 0, latest, fgMax, bgMax, ctx))
-    else
-        chart.summary:SetText("--")
-    end
+    updateChartSummaryCached(chart, count > 0 and (not chart.ignoreZeroMin or observedMin ~= nil), summaryFmt, observedMin, latest, fgMax, bgMax, ctx)
 
     local maxH = chart.plotH - 2
     local offset = cols - count
@@ -1509,26 +1563,33 @@ function UI.Refresh(cur)
     end
 
     if ns.db.compact then
-        local fr, fg, fb = Kit.FpsColor(cur.fps)
-        local pr, pg, pb = Kit.PingColor(cur.worldPing)
-        local lr, lg, lb = Kit.LossColor(lossPct)
-        local sep = "|cff3d4f63 || |r"
-        local fpsHex = string.format("|cff%02x%02x%02x%.0f|r |cff8fa2b8FPS|r", fr * 255, fg * 255, fb * 255, cur.fps)
-        local pingHex
-        if cur.worldPing > 0 then
-            pingHex = string.format("|cff%02x%02x%02x%dms|r", pr * 255, pg * 255, pb * 255, cur.worldPing)
-        else
-            pingHex = "|cff8fa2b8--ms|r"
+        local qFps = math.floor(cur.fps + 0.5)
+        local qPing = cur.worldPing or 0
+        local qLoss = math.floor(lossPct * 10 + 0.5)
+        local qCpu = cur.overallCpuMs and math.floor(cur.overallCpuMs * 100 + 0.5) or -1
+        if cText._qFps ~= qFps or cText._qPing ~= qPing or cText._qLoss ~= qLoss or cText._qCpu ~= qCpu then
+            cText._qFps, cText._qPing, cText._qLoss, cText._qCpu = qFps, qPing, qLoss, qCpu
+            local fr, fg, fb = Kit.FpsColor(cur.fps)
+            local pr, pg, pb = Kit.PingColor(qPing)
+            local lr, lg, lb = Kit.LossColor(lossPct)
+            local sep = "|cff3d4f63 || |r"
+            local fpsHex = string.format("|cff%02x%02x%02x%.0f|r |cff8fa2b8FPS|r", fr * 255, fg * 255, fb * 255, cur.fps)
+            local pingHex
+            if qPing > 0 then
+                pingHex = string.format("|cff%02x%02x%02x%dms|r", pr * 255, pg * 255, pb * 255, qPing)
+            else
+                pingHex = "|cff8fa2b8--ms|r"
+            end
+            local lossHex = string.format("|cff%02x%02x%02x%.1f%%|r", lr * 255, lg * 255, lb * 255, lossPct)
+            local cpuStr
+            if cur.overallCpuMs then
+                local cr, cg, cb = Kit.CpuColor(cur.overallCpuMs)
+                cpuStr = string.format("|cff8fa2b8AddOns|r |cff%02x%02x%02x%.2fms|r", cr * 255, cg * 255, cb * 255, cur.overallCpuMs)
+            else
+                cpuStr = "|cff8fa2b8AddOns|r n/a"
+            end
+            cText:SetText(fpsHex .. sep .. pingHex .. sep .. lossHex .. sep .. cpuStr)
         end
-        local lossHex = string.format("|cff%02x%02x%02x%.1f%%|r", lr * 255, lg * 255, lb * 255, lossPct)
-        local cpuStr
-        if cur.overallCpuMs then
-            local cr, cg, cb = Kit.CpuColor(cur.overallCpuMs)
-            cpuStr = string.format("|cff8fa2b8AddOns|r |cff%02x%02x%02x%.2fms|r", cr * 255, cg * 255, cb * 255, cur.overallCpuMs)
-        else
-            cpuStr = "|cff8fa2b8AddOns|r n/a"
-        end
-        cText:SetText(fpsHex .. sep .. pingHex .. sep .. lossHex .. sep .. cpuStr)
         if dbg then
             local memAfter = collectgarbage("count") or memBefore
             ns.DebugRecord("uiRefresh", ns.DebugNowMs() - t0, math.max(0, memAfter - memBefore))
@@ -1536,32 +1597,61 @@ function UI.Refresh(cur)
         return
     end
 
-    -- KPI 1: FPS
+    -- KPI 1: FPS (quantized numeric guards skip string.format allocations when unchanged)
     do
         local r, g, b = Kit.FpsColor(cur.fps)
         setColorCached(cards.fps.accent, r, g, b, 0.95)
-        setTextCached(cards.fps.mainVal, string.format("%.0f", cur.fps))
         setTextColorCached(cards.fps.mainVal, r, g, b)
-        setTextCached(cards.fps.topRight, string.format("1%%L %.0f", cur.fps1Low))
+        local qFps = math.floor(cur.fps + 0.5)
+        if cards.fps._qFps ~= qFps then
+            cards.fps._qFps = qFps
+            cards.fps.mainVal:SetText(string.format("%d", qFps))
+        end
+        local q1L = math.floor(cur.fps1Low + 0.5)
+        if cards.fps._q1L ~= q1L then
+            cards.fps._q1L = q1L
+            cards.fps.topRight:SetText(string.format("1%%L %d", q1L))
+        end
         local avgMs = cur.avgFrameMs > 0 and cur.avgFrameMs or (cur.fps > 0 and (1000 / cur.fps) or cur.frameMs)
-        setTextCached(cards.fps.subVal, string.format("%.1f ms", avgMs))
+        local qAvg = math.floor(avgMs * 10 + 0.5)
+        if cards.fps._qAvg ~= qAvg then
+            cards.fps._qAvg = qAvg
+            cards.fps.subVal:SetText(string.format("%.1f ms", avgMs))
+        end
     end
 
     -- KPI 2: Ping
     do
-        if cur.worldPing > 0 then
-            local r, g, b = Kit.PingColor(cur.worldPing)
+        local wp = cur.worldPing or 0
+        local hp = cur.homePing or 0
+        if wp > 0 then
+            local r, g, b = Kit.PingColor(wp)
             setColorCached(cards.ping.accent, r, g, b, 0.95)
-            setTextCached(cards.ping.mainVal, string.format("%d ms", cur.worldPing))
             setTextColorCached(cards.ping.mainVal, r, g, b)
-            setTextCached(cards.ping.topRight, string.format("±%.0f ms", cur.worldJitter))
-            setTextCached(cards.ping.subVal, cur.homePing > 0 and string.format("H:%d", cur.homePing) or "H:--")
+            if cards.ping._qWp ~= wp then
+                cards.ping._qWp = wp
+                cards.ping.mainVal:SetText(string.format("%d ms", wp))
+            end
+            local qJit = math.floor(cur.worldJitter + 0.5)
+            if cards.ping._qJit ~= qJit then
+                cards.ping._qJit = qJit
+                cards.ping.topRight:SetText(string.format("±%d ms", qJit))
+            end
         else
             setColorCached(cards.ping.accent, Kit.COLORS.muted[1], Kit.COLORS.muted[2], Kit.COLORS.muted[3], 0.75)
-            setTextCached(cards.ping.mainVal, "--")
             setTextColorCached(cards.ping.mainVal, Kit.COLORS.muted[1], Kit.COLORS.muted[2], Kit.COLORS.muted[3])
-            setTextCached(cards.ping.topRight, "")
-            setTextCached(cards.ping.subVal, cur.homePing > 0 and string.format("H:%d", cur.homePing) or "H:--")
+            if cards.ping._qWp ~= 0 then
+                cards.ping._qWp = 0
+                cards.ping.mainVal:SetText("--")
+            end
+            if cards.ping._qJit ~= -1 then
+                cards.ping._qJit = -1
+                cards.ping.topRight:SetText("")
+            end
+        end
+        if cards.ping._qHp ~= hp then
+            cards.ping._qHp = hp
+            cards.ping.subVal:SetText(hp > 0 and string.format("H:%d", hp) or "H:--")
         end
     end
 
@@ -1569,8 +1659,12 @@ function UI.Refresh(cur)
     do
         local r, g, b = Kit.LossColor(lossPct)
         setColorCached(cards.net.accent, r, g, b, 0.95)
-        setTextCached(cards.net.mainVal, string.format("%.1f%%", lossPct))
         setTextColorCached(cards.net.mainVal, r, g, b)
+        local qLoss = math.floor(lossPct * 10 + 0.5)
+        if cards.net._qLoss ~= qLoss then
+            cards.net._qLoss = qLoss
+            cards.net.mainVal:SetText(string.format("%.1f%%", lossPct))
+        end
         setTextCached(cards.net.topRight, cur.worldIpType ~= "?" and cur.worldIpType or "")
         setTextCached(cards.net.subVal, health)
     end
@@ -1580,52 +1674,81 @@ function UI.Refresh(cur)
         if cur.profilerEnabled and cur.overallCpuMs then
             local r, g, b = Kit.CpuColor(cur.overallCpuMs)
             setColorCached(cards.cpu.accent, r, g, b, 0.95)
-            setTextCached(cards.cpu.mainVal, cur.overallCpuMs >= 10 and string.format("%.1f ms", cur.overallCpuMs) or string.format("%.2f ms", cur.overallCpuMs))
             setTextColorCached(cards.cpu.mainVal, r, g, b)
-            setTextCached(cards.cpu.topRight, Kit.FormatMemory(memKB))
-            if cur.appCpuMs then
-                setTextCached(cards.cpu.subVal, cur.appCpuMs >= 100 and string.format("App %.0fms", cur.appCpuMs) or string.format("App %.1fms", cur.appCpuMs))
-            else
-                setTextCached(cards.cpu.subVal, "")
+            local qCpu = cur.overallCpuMs >= 10 and (100000 + math.floor(cur.overallCpuMs * 10 + 0.5)) or math.floor(cur.overallCpuMs * 100 + 0.5)
+            if cards.cpu._qCpu ~= qCpu then
+                cards.cpu._qCpu = qCpu
+                cards.cpu.mainVal:SetText(cur.overallCpuMs >= 10 and string.format("%.1f ms", cur.overallCpuMs) or string.format("%.2f ms", cur.overallCpuMs))
+            end
+            local qMem = memKB >= 1024 and math.floor(memKB / 102.4 + 0.5) or -math.floor(memKB + 0.5)
+            if cards.cpu._qMem ~= qMem then
+                cards.cpu._qMem = qMem
+                cards.cpu.topRight:SetText(Kit.FormatMemory(memKB))
+            end
+            local qApp = cur.appCpuMs and (cur.appCpuMs >= 100 and (100000 + math.floor(cur.appCpuMs + 0.5)) or math.floor(cur.appCpuMs * 10 + 0.5)) or -1
+            if cards.cpu._qApp ~= qApp then
+                cards.cpu._qApp = qApp
+                if cur.appCpuMs then
+                    cards.cpu.subVal:SetText(cur.appCpuMs >= 100 and string.format("App %.0fms", cur.appCpuMs) or string.format("App %.1fms", cur.appCpuMs))
+                else
+                    cards.cpu.subVal:SetText("")
+                end
             end
         else
             setColorCached(cards.cpu.accent, Kit.COLORS.accent[1], Kit.COLORS.accent[2], Kit.COLORS.accent[3], 1)
-            setTextCached(cards.cpu.mainVal, Kit.FormatMemory(memKB))
             setTextColorCached(cards.cpu.mainVal, Kit.COLORS.text[1], Kit.COLORS.text[2], Kit.COLORS.text[3])
+            local qMem = memKB >= 1024 and math.floor(memKB / 102.4 + 0.5) or -math.floor(memKB + 0.5)
+            if cards.cpu._qCpu ~= -999 or cards.cpu._qMem ~= qMem then
+                cards.cpu._qCpu = -999
+                cards.cpu._qMem = qMem
+                cards.cpu.mainVal:SetText(Kit.FormatMemory(memKB))
+            end
             setTextCached(cards.cpu.topRight, "CPU n/a")
-            setTextCached(cards.cpu.subVal, "")
+            if cards.cpu._qApp ~= -1 then
+                cards.cpu._qApp = -1
+                cards.cpu.subVal:SetText("")
+            end
         end
     end
 
     -- Status ribbon
-    setTextCached(ribbonLeft, string.format("BW  %.1f in / %.1f out KB/s", cur.bwIn, cur.bwOut))
-    local frzCol = cur.freezeCount > 0 and "|cffff5555" or "|cff8fa2b8"
-    local stutCol = cur.stutterCount > 0 and "|cffffc838" or "|cff8fa2b8"
-    local spkCol = cur.pingSpikeCount > 0 and "|cffffc838" or "|cff8fa2b8"
-    setTextCached(ribbonRight, string.format("%sFrz %d|r  %sStut %d|r  %sSpk %d|r", frzCol, cur.freezeCount, stutCol, cur.stutterCount, spkCol, cur.pingSpikeCount))
+    local qBwIn = math.floor(cur.bwIn * 10 + 0.5)
+    local qBwOut = math.floor(cur.bwOut * 10 + 0.5)
+    if ribbonLeft._qIn ~= qBwIn or ribbonLeft._qOut ~= qBwOut then
+        ribbonLeft._qIn, ribbonLeft._qOut = qBwIn, qBwOut
+        ribbonLeft:SetText(string.format("BW  %.1f in / %.1f out KB/s", cur.bwIn, cur.bwOut))
+    end
+    if ribbonRight._qFrz ~= cur.freezeCount or ribbonRight._qStut ~= cur.stutterCount or ribbonRight._qSpk ~= cur.pingSpikeCount then
+        ribbonRight._qFrz, ribbonRight._qStut, ribbonRight._qSpk = cur.freezeCount, cur.stutterCount, cur.pingSpikeCount
+        local frzCol = cur.freezeCount > 0 and "|cffff5555" or "|cff8fa2b8"
+        local stutCol = cur.stutterCount > 0 and "|cffffc838" or "|cff8fa2b8"
+        local spkCol = cur.pingSpikeCount > 0 and "|cffffc838" or "|cff8fa2b8"
+        ribbonRight:SetText(string.format("%sFrz %d|r  %sStut %d|r  %sSpk %d|r", frzCol, cur.freezeCount, stutCol, cur.stutterCount, spkCol, cur.pingSpikeCount))
+    end
 
-    -- 60-second area+cap charts (hoisted formatters, zero per-tick closures)
+    -- 60-sample area+cap charts (hoisted formatters, real sample timestamps, zero per-tick closures)
     local evRing = ns.stats.history.eventFlags
+    local tsRing = ns.stats.history.timestamps
     if charts.fps:IsShown() then
-        Kit.UpdateAreaChart(charts.fps, ns.stats.history.fps, Kit.SCALE_STEPS.fps, Kit.FpsColor, fmtHudFps, nil, nil, evRing)
+        Kit.UpdateAreaChart(charts.fps, ns.stats.history.fps, Kit.SCALE_STEPS.fps, Kit.FpsColor, fmtHudFps, nil, nil, evRing, tsRing)
     end
     if charts.ping:IsShown() then
-        Kit.UpdateAreaChart(charts.ping, ns.stats.history.worldPing, Kit.SCALE_STEPS.ping, Kit.PingColor, fmtHudPing, nil, nil, evRing)
+        Kit.UpdateAreaChart(charts.ping, ns.stats.history.worldPing, Kit.SCALE_STEPS.ping, Kit.PingColor, fmtHudPing, nil, nil, evRing, tsRing)
     end
     if charts.loss:IsShown() then
-        Kit.UpdateAreaChart(charts.loss, ns.stats.history.lossPct, Kit.SCALE_STEPS.loss, Kit.LossColor, fmtHudLoss, nil, health, evRing)
+        Kit.UpdateAreaChart(charts.loss, ns.stats.history.lossPct, Kit.SCALE_STEPS.loss, Kit.LossColor, fmtHudLoss, nil, health, evRing, tsRing)
     end
     if charts.frametime:IsShown() then
-        Kit.UpdateAreaChart(charts.frametime, ns.stats.history.frameMs, Kit.SCALE_STEPS.frametime, Kit.FrameTimeColor, fmtHudFrame, nil, cur.frameJitterMs, evRing)
+        Kit.UpdateAreaChart(charts.frametime, ns.stats.history.frameMs, Kit.SCALE_STEPS.frametime, Kit.FrameTimeColor, fmtHudFrame, nil, cur.frameJitterMs, evRing, tsRing)
     end
     if charts.bandwidth:IsShown() then
-        Kit.UpdateAreaChart(charts.bandwidth, ns.stats.history.bwIn, Kit.SCALE_STEPS.bandwidth, Kit.BwColor, fmtHudBw, nil, nil, evRing)
+        Kit.UpdateAreaChart(charts.bandwidth, ns.stats.history.bwIn, Kit.SCALE_STEPS.bandwidth, Kit.BwColor, fmtHudBw, nil, nil, evRing, tsRing)
     end
     if charts.cpu:IsShown() then
-        Kit.UpdateAreaChart(charts.cpu, ns.stats.history.addonCpuMs, Kit.SCALE_STEPS.cpu, Kit.CpuColor, fmtHudCpu, ns.stats.history.appCpuMs, cur.appCpuMs, evRing)
+        Kit.UpdateAreaChart(charts.cpu, ns.stats.history.addonCpuMs, Kit.SCALE_STEPS.cpu, Kit.CpuColor, fmtHudCpu, ns.stats.history.appCpuMs, cur.appCpuMs, evRing, tsRing)
     end
     if charts.memory:IsShown() then
-        Kit.UpdateAreaChart(charts.memory, ns.stats.history.memMB, Kit.SCALE_STEPS.memory, Kit.MemColor, fmtHudMem, nil, cur.gcRateKBs, evRing)
+        Kit.UpdateAreaChart(charts.memory, ns.stats.history.memMB, Kit.SCALE_STEPS.memory, Kit.MemColor, fmtHudMem, nil, cur.gcRateKBs, evRing, tsRing)
     end
 
     if dbg then

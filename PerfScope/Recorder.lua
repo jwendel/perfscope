@@ -99,6 +99,17 @@ function Recorder.GetActiveSession()
     return activeSession
 end
 
+local function cloneAddonList(list)
+    if type(list) ~= "table" then
+        return nil
+    end
+    local out = {}
+    for i = 1, #list do
+        out[i] = shallowCopy(list[i])
+    end
+    return out
+end
+
 local function flushProfilerSnapshot()
     if not activeSession or not ns.stats then
         return
@@ -112,10 +123,10 @@ local function flushProfilerSnapshot()
         app = shallowCopy(cur.profilerApp),
         selfAddon = shallowCopy(cur.profilerSelf),
     }
-    activeSession.topCpuAddons = cur.topCpuAddons
-    activeSession.topSpikeAddons = ns.stats.GetTopSpikeAddons and ns.stats.GetTopSpikeAddons(10) or nil
-    activeSession.topSessionCpuAddons = ns.stats.GetTopSessionCpuAddons and ns.stats.GetTopSessionCpuAddons(10) or nil
-    activeSession.topMemAddons = cur.topMemAddons
+    activeSession.topCpuAddons = cloneAddonList(cur.topCpuAddons)
+    activeSession.topSpikeAddons = cloneAddonList(ns.stats.GetTopSpikeAddons and ns.stats.GetTopSpikeAddons(10) or nil)
+    activeSession.topSessionCpuAddons = cloneAddonList(ns.stats.GetTopSessionCpuAddons and ns.stats.GetTopSessionCpuAddons(10) or nil)
+    activeSession.topMemAddons = cloneAddonList(cur.topMemAddons)
 end
 
 local function finalizeSession(sess)
