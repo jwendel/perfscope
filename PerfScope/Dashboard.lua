@@ -229,7 +229,7 @@ local function refreshSessionDetail()
         string.format("|cff8fa2b8World Ping (min / avg / max):|r  %s / %.0f / %s ms  (Home avg %.0f)", tostring(s.worldPingMin or "-"), avgWorld, tostring(s.worldPingMax or "-"), avgHome),
         string.format("|cff8fa2b8Max Jitter / Ping Spikes / Max Loss:|r  %s ms  /  %d  /  %s%%", tostring(s.jitterMax or 0), s.pingSpikeCount or 0, tostring(s.lossMaxPct or 0)),
         string.format("|cff8fa2b8Max BW In / Out:|r  %s / %s KB/s   |cff8fa2b8Stalls:|r %d", tostring(s.bwInMax or 0), tostring(s.bwOutMax or 0), s.bwStallTicks or 0),
-        string.format("|cff8fa2b8Peak CPU Add / App:|r  %s / %s ms   |cff8fa2b8Peak Mem:|r %s", tostring(s.addonCpuMaxMs or 0), tostring(s.appCpuMaxMs or 0), Kit.FormatMemory(s.memMaxKB or 0)),
+        string.format("|cff8fa2b8Peak CPU Add / App:|r  %s / %s ms   |cff8fa2b8Peak Lua Mem:|r %s", tostring(s.addonCpuMaxMs or 0), tostring(s.appCpuMaxMs or 0), Kit.FormatMemory(s.memMaxKB or 0)),
         string.format("|cff8fa2b8Samples / Events:|r  %d samples, %d anomaly events", sess.samples and #sess.samples or 0, sess.events and #sess.events or 0),
     }
     sessionSummaryText:SetText(table.concat(lines, "\n"))
@@ -614,7 +614,7 @@ local function buildDashboard()
         addToggleRow(7, "Graph: Frame Time", function() return ns.db.graphs.frametime end, function(v) ns.db.graphs.frametime = v end)
         addToggleRow(8, "Graph: Bandwidth In", function() return ns.db.graphs.bandwidth end, function(v) ns.db.graphs.bandwidth = v end)
         addToggleRow(9, "Graph: CPU Add/App", function() return ns.db.graphs.cpu end, function(v) ns.db.graphs.cpu = v end)
-        addToggleRow(10, "Graph: Memory", function() return ns.db.graphs.memory end, function(v) ns.db.graphs.memory = v end)
+        addToggleRow(10, "Graph: UI Lua Memory", function() return ns.db.graphs.memory end, function(v) ns.db.graphs.memory = v end)
 
         -- Scale stepper
         local scaleLbl = cfgBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")

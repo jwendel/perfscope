@@ -175,8 +175,8 @@ function Kit.CpuColor(ms)
 end
 
 function Kit.MemColor(mb)
-    if mb < 250 then return 0.45, 0.76, 0.98
-    elseif mb < 500 then return unpack(Kit.COLORS.warn)
+    if mb < 400 then return 0.45, 0.76, 0.98
+    elseif mb < 750 then return unpack(Kit.COLORS.warn)
     else return unpack(Kit.COLORS.bad) end
 end
 
@@ -429,7 +429,7 @@ local GRAPH_ORDER = {
     { key = "frametime", pill = "Frame", title = "Frame Time Peak (ms)",dual = false },
     { key = "bandwidth", pill = "BW",    title = "Bandwidth In (KB/s)", dual = false },
     { key = "cpu",       pill = "CPU",   title = "CPU Addons / App (ms)", dual = true },
-    { key = "memory",    pill = "Mem",   title = "Memory (MB)",         dual = false },
+    { key = "memory",    pill = "Mem",   title = "UI Lua Memory (MB)",  dual = false },
 }
 
 local function createKpiCard(parent, width, title)
@@ -477,6 +477,61 @@ local function createKpiCard(parent, width, title)
     return card
 end
 
+local function anchorTooltipToHud(anchorFrame)
+    local target = anchorFrame or mainFrame
+    GameTooltip:SetOwner(target, "ANCHOR_NONE")
+    GameTooltip:ClearAllPoints()
+
+    local uiScale = UIParent and UIParent:GetEffectiveScale() or 1
+    local frameScale = target:GetEffectiveScale() or uiScale
+    local ratio = (uiScale > 0) and (frameScale / uiScale) or 1
+
+    local left = (target:GetLeft() or 0) * ratio
+    local right = (target:GetRight() or 0) * ratio
+    local top = (target:GetTop() or 0) * ratio
+    local bottom = (target:GetBottom() or 0) * ratio
+    local screenW = UIParent and UIParent:GetWidth() or 1200
+    local screenH = UIParent and UIParent:GetHeight() or 800
+
+    local spaceRight = screenW - right
+    local spaceLeft = left
+    local placeRight = spaceRight >= spaceLeft
+
+    if ns.db and ns.db.compact then
+        local spaceBelow = bottom
+        local spaceAbove = screenH - top
+        local placeBelow = (spaceBelow >= 320) or (spaceBelow >= spaceAbove)
+        if placeBelow then
+            if placeRight then
+                GameTooltip:SetPoint("TOPLEFT", target, "BOTTOMLEFT", 0, -6)
+            else
+                GameTooltip:SetPoint("TOPRIGHT", target, "BOTTOMRIGHT", 0, -6)
+            end
+        else
+            if placeRight then
+                GameTooltip:SetPoint("BOTTOMLEFT", target, "TOPLEFT", 0, 6)
+            else
+                GameTooltip:SetPoint("BOTTOMRIGHT", target, "TOPRIGHT", 0, 6)
+            end
+        end
+    else
+        local alignTop = top >= 320
+        if placeRight then
+            if alignTop then
+                GameTooltip:SetPoint("TOPLEFT", target, "TOPRIGHT", 8, 0)
+            else
+                GameTooltip:SetPoint("BOTTOMLEFT", target, "BOTTOMRIGHT", 8, 0)
+            end
+        else
+            if alignTop then
+                GameTooltip:SetPoint("TOPRIGHT", target, "TOPLEFT", -8, 0)
+            else
+                GameTooltip:SetPoint("BOTTOMRIGHT", target, "BOTTOMLEFT", -8, 0)
+            end
+        end
+    end
+end
+
 local function populateTooltip(anchorFrame)
     if not ns.stats then
         return
@@ -488,7 +543,7 @@ local function populateTooltip(anchorFrame)
     local probe = ns.probe and ns.probe.GetState() or nil
     local session = ns.recorder and ns.recorder.GetActiveSession() or nil
 
-    GameTooltip:SetOwner(anchorFrame or mainFrame, "ANCHOR_RIGHT")
+    anchorTooltipToHud(anchorFrame)
     GameTooltip:ClearLines()
     GameTooltip:AddDoubleLine("PerfScope", "v" .. ns.version, 0.30, 0.76, 0.98, 0.65, 0.72, 0.80)
 
@@ -665,7 +720,12 @@ function UI.Refresh(cur)
         local lr, lg, lb = Kit.LossColor(lossPct)
         local sep = "|cff3d4f63 || |r"
         local fpsHex = string.format("|cff%02x%02x%02x%.0f|r |cff8fa2b8FPS|r", fr * 255, fg * 255, fb * 255, cur.fps)
-        local pingHex = string.format("|cff%02x%02x%02x%dms|r", pr * 255, pg * 255, pb * 255, cur.worldPing)
+        local pingHex
+        if cur.worldPing > 0 then
+            pingHex = string.format("|cff%02x%02x%02x%dms|r", pr * 255, pg * 255, pb * 255, cur.worldPing)
+        else
+            pingHex = "|cff8fa2b8--ms|r"
+        end
         local lossHex = string.format("|cff%02x%02x%02x%.1f%%|r", lr * 255, lg * 255, lb * 255, lossPct)
         local cpuStr
         if cur.overallCpuMs then
@@ -691,12 +751,20 @@ function UI.Refresh(cur)
 
     -- KPI 2: Ping
     do
-        local r, g, b = Kit.PingColor(cur.worldPing)
-        cards.ping.accent:SetColorTexture(r, g, b, 0.95)
-        cards.ping.mainVal:SetText(string.format("%d ms", cur.worldPing))
-        cards.ping.mainVal:SetTextColor(r, g, b)
-        cards.ping.topRight:SetText(string.format("±%.0f ms", cur.worldJitter))
-        cards.ping.subVal:SetText(string.format("H:%d", cur.homePing))
+        if cur.worldPing > 0 then
+            local r, g, b = Kit.PingColor(cur.worldPing)
+            cards.ping.accent:SetColorTexture(r, g, b, 0.95)
+            cards.ping.mainVal:SetText(string.format("%d ms", cur.worldPing))
+            cards.ping.mainVal:SetTextColor(r, g, b)
+            cards.ping.topRight:SetText(string.format("±%.0f ms", cur.worldJitter))
+            cards.ping.subVal:SetText(cur.homePing > 0 and string.format("H:%d", cur.homePing) or "H:--")
+        else
+            cards.ping.accent:SetColorTexture(Kit.COLORS.muted[1], Kit.COLORS.muted[2], Kit.COLORS.muted[3], 0.75)
+            cards.ping.mainVal:SetText("--")
+            cards.ping.mainVal:SetTextColor(Kit.COLORS.muted[1], Kit.COLORS.muted[2], Kit.COLORS.muted[3])
+            cards.ping.topRight:SetText("")
+            cards.ping.subVal:SetText(cur.homePing > 0 and string.format("H:%d", cur.homePing) or "H:--")
+        end
     end
 
     -- KPI 3: Net Health / Loss
@@ -1000,7 +1068,7 @@ local function buildUI()
     cards.fps  = createKpiCard(fullBody, cardW, "FPS")
     cards.ping = createKpiCard(fullBody, cardW, "PING WORLD")
     cards.net  = createKpiCard(fullBody, cardW, "NET LOSS")
-    cards.cpu  = createKpiCard(fullBody, cardW, "CPU ADDONS")
+    cards.cpu  = createKpiCard(fullBody, cardW, "CPU / LUA")
 
     -- Status ribbon
     local ribbon = CreateFrame("Frame", nil, fullBody, template)
