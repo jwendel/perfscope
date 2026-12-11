@@ -60,7 +60,7 @@ local function printSnapshot()
 end
 
 local function printTopAddons()
-    ns.stats.RefreshAddonBreakdown()
+    ns.stats.RefreshAddonBreakdown(true)
     local cur = ns.stats.current
     ns.Print("Top Addons by CPU (recent avg / peak):")
     if cur.topCpuAddons and #cur.topCpuAddons > 0 then

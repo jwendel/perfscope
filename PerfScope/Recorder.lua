@@ -90,17 +90,44 @@ local function flushProfilerSnapshot()
     activeSession.topMemAddons = cur.topMemAddons
 end
 
+local function finalizeSession(sess)
+    if not sess then
+        return
+    end
+    local hasData = (sess.samples and #sess.samples > 0) or (sess.events and #sess.events > 0)
+    if not hasData then
+        local sessions = ns.db and ns.db.sessions
+        if type(sessions) == "table" then
+            for i = #sessions, 1, -1 do
+                if sessions[i] == sess then
+                    table.remove(sessions, i)
+                    break
+                end
+            end
+        end
+        return
+    end
+    flushProfilerSnapshot()
+    sess.endedAt = time()
+end
+
 function Recorder.StartSession()
     if not ns.db then
         return
+    end
+    if activeSession then
+        finalizeSession(activeSession)
+        activeSession = nil
     end
     ns.db.recorder.enabled = true
 
     local now = time()
     local zone, subZone, instanceType = getZoneInfo()
     local env = ns.stats and ns.stats.CaptureEnvironment() or {}
-    local charName = UnitName("player") or "Unknown"
-    local realmName = GetRealmName() or "Unknown"
+    local charName = UnitName("player")
+    if not charName or charName == "" then charName = "Unknown" end
+    local realmName = GetRealmName()
+    if not realmName or realmName == "" then realmName = (env and env.realm) or "Unknown" end
 
     activeSession = {
         startedAt = now,
@@ -128,6 +155,7 @@ function Recorder.StartSession()
             worldPingMin = nil,
             worldPingMax = nil,
             worldPingSum = 0,
+            worldPingCount = 0,
             homePingSum = 0,
             jitterMax = 0,
             bwInMax = 0,
@@ -155,8 +183,7 @@ end
 
 function Recorder.StopSession()
     if activeSession then
-        flushProfilerSnapshot()
-        activeSession.endedAt = time()
+        finalizeSession(activeSession)
         activeSession = nil
     end
     if ns.db and ns.db.recorder then
@@ -180,6 +207,9 @@ local function onStatsUpdated(cur)
     if not activeSession or not ns.db or not ns.db.recorder.enabled then
         return
     end
+    if ns.stats and ns.stats.IsInLoadingGrace and ns.stats.IsInLoadingGrace() then
+        return
+    end
 
     local now = GetTime()
     local interval = ns.db.recorder.snapshotInterval or 5.0
@@ -187,6 +217,14 @@ local function onStatsUpdated(cur)
         return
     end
     lastSnapshotAt = now
+
+    -- Backfill startZone if PLAYER_LOGIN fired before zone text populated
+    if (not activeSession.startZone or activeSession.startZone == "" or activeSession.startZone == "Unknown")
+        and cur.zone and cur.zone ~= "" and cur.zone ~= "Unknown" then
+        activeSession.startZone = cur.zone
+        activeSession.startSubZone = cur.subZone or ""
+        activeSession.instanceType = cur.instanceType or "none"
+    end
 
     local s = activeSession.summary
     local probeState = ns.probe and ns.probe.GetState() or nil
@@ -204,6 +242,7 @@ local function onStatsUpdated(cur)
 
     if cur.worldPing > 0 then
         s.worldPingSum = s.worldPingSum + cur.worldPing
+        s.worldPingCount = (s.worldPingCount or 0) + 1
         if s.worldPingMin == nil or cur.worldPing < s.worldPingMin then s.worldPingMin = cur.worldPing end
         if s.worldPingMax == nil or cur.worldPing > s.worldPingMax then s.worldPingMax = cur.worldPing end
     end
@@ -213,7 +252,7 @@ local function onStatsUpdated(cur)
     if cur.bwIn > s.bwInMax then s.bwInMax = round1(cur.bwIn) end
     if cur.bwOut > s.bwOutMax then s.bwOutMax = round1(cur.bwOut) end
 
-    local memKB = cur.addonMemKB > 0 and cur.addonMemKB or cur.luaMemKB
+    local memKB = cur.luaMemKB > 0 and cur.luaMemKB or cur.addonMemKB
     if memKB > s.memMaxKB then s.memMaxKB = math.floor(memKB) end
     if cur.overallCpuMs and cur.overallCpuMs > s.addonCpuMaxMs then
         s.addonCpuMaxMs = round2(cur.overallCpuMs)
@@ -269,7 +308,13 @@ ns.RegisterCallback("PING_SPIKE", function(newPing, oldPing)
 end)
 
 ns.RegisterWoWEvent("ZONE_CHANGED_NEW_AREA", function()
-    local zone, _, instanceType = getZoneInfo()
+    local zone, subZone, instanceType = getZoneInfo()
+    if activeSession and (not activeSession.startZone or activeSession.startZone == "" or activeSession.startZone == "Unknown")
+        and zone and zone ~= "" and zone ~= "Unknown" then
+        activeSession.startZone = zone
+        activeSession.startSubZone = subZone
+        activeSession.instanceType = instanceType
+    end
     recordEvent("zone_change", { zone = zone, instanceType = instanceType })
 end)
 
@@ -281,7 +326,7 @@ end)
 
 ns.RegisterCallback("PLAYER_LEAVING", function()
     if activeSession then
-        flushProfilerSnapshot()
-        activeSession.endedAt = time()
+        finalizeSession(activeSession)
+        activeSession = nil
     end
 end)

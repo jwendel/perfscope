@@ -31,7 +31,7 @@ Kit.COLORS = {
 Kit.SCALE_STEPS = {
     fps       = { 60, 120, 144, 165, 240, 360, 500 },
     ping      = { 50, 100, 150, 200, 300, 500, 1000, 2000 },
-    frametime = { 16, 33, 50, 100, 250, 500, 1000 },
+    frametime = { 20, 40, 60, 100, 250, 500, 1000 },
     bandwidth = { 10, 25, 50, 100, 250, 500, 1000 },
     cpu       = { 5, 10, 20, 40, 80, 160 },
     memory    = { 50, 100, 200, 300, 500, 750, 1000, 2000 },
@@ -101,14 +101,15 @@ function Kit.CreateButton(parent, width, height, label, onClick, tooltipText)
         btn:SetScript("OnClick", onClick)
     end
 
-    function btn:SetActive(active)
+    function btn:SetActive(active, keepTextBright)
         self.isActive = active and true or false
         if self.isActive then
             Kit.ApplyFlatBackdrop(self, Kit.COLORS.btnActive, Kit.COLORS.accent)
             self.label:SetTextColor(1.0, 1.0, 1.0)
         else
             Kit.ApplyFlatBackdrop(self, Kit.COLORS.btnBg, Kit.COLORS.cardBorder)
-            self.label:SetTextColor(Kit.COLORS.muted[1], Kit.COLORS.muted[2], Kit.COLORS.muted[3])
+            local c = keepTextBright and Kit.COLORS.text or Kit.COLORS.muted
+            self.label:SetTextColor(c[1], c[2], c[3])
         end
     end
 
@@ -282,9 +283,9 @@ function Kit.CreateAreaChart(parent, totalW, plotH, title, numCols, dualLayer)
             container.bgFills[i] = bgFill
 
             local bgCap = plot:CreateTexture(nil, "ARTWORK", nil, 1)
-            bgCap:SetPoint("BOTTOMLEFT", bgFill, "TOPLEFT", 0, 0)
+            bgCap:SetPoint("TOPLEFT", bgFill, "TOPLEFT", 0, 0)
             bgCap:SetSize(colW, 1)
-            bgCap:SetColorTexture(0.42, 0.72, 1.00, 0.75)
+            bgCap:SetColorTexture(0.42, 0.72, 1.00, 0.85)
             bgCap:Hide()
             container.bgCaps[i] = bgCap
         end
@@ -297,7 +298,7 @@ function Kit.CreateAreaChart(parent, totalW, plotH, title, numCols, dualLayer)
         container.fills[i] = fill
 
         local cap = plot:CreateTexture(nil, "ARTWORK", nil, 3)
-        cap:SetPoint("BOTTOMLEFT", fill, "TOPLEFT", 0, -1)
+        cap:SetPoint("TOPLEFT", fill, "TOPLEFT", 0, 0)
         cap:SetSize(colW, 2)
         cap:SetColorTexture(0.26, 0.88, 0.50, 0.98)
         cap:Hide()
@@ -310,13 +311,14 @@ end
 function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing)
     local cols = chart.numCols
     local count = ring.count
-    local observedMax = 0
+    local fgMax = 0
+    local bgMax = 0
     local observedMin = nil
     local latest = 0
 
     for i = 1, count do
         local v = ring:Get(i) or 0
-        if v > observedMax then observedMax = v end
+        if v > fgMax then fgMax = v end
         if observedMin == nil or v < observedMin then observedMin = v end
         if i == count then latest = v end
     end
@@ -324,21 +326,22 @@ function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing)
     if bgRing then
         for i = 1, bgRing.count do
             local bv = bgRing:Get(i) or 0
-            if bv > observedMax then observedMax = bv end
+            if bv > bgMax then bgMax = bv end
         end
     end
 
+    local observedMax = math.max(fgMax, bgMax)
     local ceiling = Kit.SnapCeiling(observedMax, steps)
     chart.maxLbl:SetText(Kit.FormatAxisTick(ceiling))
     chart.midLbl:SetText(Kit.FormatAxisTick(ceiling / 2))
 
     if count > 0 and summaryFmt then
-        chart.summary:SetText(summaryFmt(observedMin or 0, latest, observedMax))
+        chart.summary:SetText(summaryFmt(observedMin or 0, latest, fgMax, bgMax))
     else
         chart.summary:SetText("--")
     end
 
-    local maxH = chart.plotH - 3
+    local maxH = chart.plotH - 2
     local offset = cols - count
     for i = 1, cols do
         local fill = chart.fills[i]
@@ -349,22 +352,37 @@ function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing)
 
         if idx >= 1 and idx <= count then
             local v = ring:Get(idx) or 0
-            local ratio = math.min(1, math.max(0.03, v / ceiling))
-            local h = math.max(2, math.floor(ratio * maxH + 0.5))
             local r, g, b = colorFn(v)
-            fill:SetHeight(h)
-            fill:SetColorTexture(r, g, b, 0.30)
-            fill:Show()
-            cap:SetColorTexture(r, g, b, 0.98)
-            cap:Show()
+            if v > 0 then
+                local ratio = math.min(1, v / ceiling)
+                local h = math.max(2, math.floor(ratio * maxH + 0.5))
+                fill:SetHeight(h)
+                fill:SetColorTexture(r, g, b, 0.30)
+                fill:Show()
+                cap:SetHeight(math.min(2, h))
+                cap:SetColorTexture(r, g, b, 0.98)
+                cap:Show()
+            else
+                fill:SetHeight(1)
+                fill:SetColorTexture(r, g, b, 0.20)
+                fill:Show()
+                cap:SetHeight(1)
+                cap:SetColorTexture(r, g, b, 0.70)
+                cap:Show()
+            end
 
             if bgFill and bgCap and bgRing and idx <= bgRing.count then
                 local bv = bgRing:Get(idx) or 0
-                local bRatio = math.min(1, math.max(0.03, bv / ceiling))
-                local bh = math.max(2, math.floor(bRatio * maxH + 0.5))
-                bgFill:SetHeight(bh)
-                bgFill:Show()
-                bgCap:Show()
+                if bv > 0 then
+                    local bRatio = math.min(1, bv / ceiling)
+                    local bh = math.max(2, math.floor(bRatio * maxH + 0.5))
+                    bgFill:SetHeight(bh)
+                    bgFill:Show()
+                    bgCap:Show()
+                else
+                    bgFill:Hide()
+                    bgCap:Hide()
+                end
             elseif bgFill and bgCap then
                 bgFill:Hide()
                 bgCap:Hide()
@@ -385,13 +403,13 @@ end
 -- ============================================================================
 
 local HUD_WIDTH = 300
-local COMPACT_WIDTH = 296
+local COMPACT_WIDTH = 282
 local COMPACT_HEIGHT = 26
 local PAD = 8
 local HEADER_H = 24
 local CARD_H = 40
 local CARD_GAP = 6
-local CHART_PLOT_H = 34
+local CHART_PLOT_H = 38
 
 local mainFrame = nil
 local fullBody = nil
@@ -399,7 +417,7 @@ local compactBar = nil
 local headerBar = nil
 local recBtn, recDot, recText = nil, nil, nil
 local compactBtn, dashBtn, lockBtn, closeBtn = nil, nil, nil, nil
-local cRecDot, cText, cExpandBtn, cDashBtn = nil, nil, nil, nil
+local cRecBtn, cRecDot, cText, cExpandBtn, cDashBtn = nil, nil, nil, nil, nil
 local cards = {}
 local ribbonLeft, ribbonRight = nil, nil
 local graphPills = {}
@@ -463,7 +481,7 @@ local function populateTooltip(anchorFrame)
     if not ns.stats then
         return
     end
-    ns.stats.RefreshAddonBreakdown()
+    ns.stats.RefreshAddonCpu()
 
     local cur = ns.stats.current
     local env = ns.stats.environment or {}
@@ -487,7 +505,11 @@ local function populateTooltip(anchorFrame)
     GameTooltip:AddDoubleLine("FPS / 1% Low", string.format("%.1f / %.1f fps", cur.fps, cur.fps1Low), 0.78, 0.84, 0.90, 1, 1, 1)
     GameTooltip:AddDoubleLine("Frame Time (avg / p99 / pk)", string.format("%.1f / %.1f / %.1f ms", cur.avgFrameMs, cur.p99FrameMs, cur.maxFrameMs), 0.78, 0.84, 0.90, 1, 1, 1)
     GameTooltip:AddDoubleLine("Freezes / Stutters", string.format("%d / %d (last %.0f ms)", cur.freezeCount, cur.stutterCount, cur.lastFreezeMs), 0.78, 0.84, 0.90, 1, 1, 1)
-    GameTooltip:AddDoubleLine("Memory (Addons / Lua)", string.format("%s / %s", Kit.FormatMemory(cur.addonMemKB), Kit.FormatMemory(cur.luaMemKB)), 0.78, 0.84, 0.90, 1, 1, 1)
+    if cur.addonMemKB > 0 then
+        GameTooltip:AddDoubleLine("Memory (Addons / Lua)", string.format("%s / %s", Kit.FormatMemory(cur.addonMemKB), Kit.FormatMemory(cur.luaMemKB)), 0.78, 0.84, 0.90, 1, 1, 1)
+    else
+        GameTooltip:AddDoubleLine("Lua Heap Memory", Kit.FormatMemory(cur.luaMemKB), 0.78, 0.84, 0.90, 1, 1, 1)
+    end
     if cur.profilerEnabled and cur.overallCpuMs then
         GameTooltip:AddDoubleLine(
             "CPU Addons / App / Peak",
@@ -533,7 +555,7 @@ function UI.ApplyLayout()
     Kit.ApplyFlatBackdrop(mainFrame, Kit.COLORS.bg, Kit.COLORS.border, ns.db.bgAlpha or 0.84)
 
     lockBtn.label:SetText(ns.db.locked and "L" or "U")
-    lockBtn:SetActive(ns.db.locked)
+    lockBtn:SetActive(ns.db.locked, true)
     lockBtn.tooltipText = ns.db.locked and "HUD Locked (click to unlock)" or "HUD Unlocked (click to lock)"
 
     if ns.db.compact then
@@ -569,7 +591,7 @@ function UI.ApplyLayout()
         -- Graph toggle pill bar
         fullBody.pillBar:ClearAllPoints()
         fullBody.pillBar:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", PAD, y)
-        y = y - 18 - 4
+        y = y - 18
 
         for _, spec in ipairs(GRAPH_ORDER) do
             local pill = graphPills[spec.key]
@@ -580,17 +602,18 @@ function UI.ApplyLayout()
             end
             if chart then
                 if enabled then
+                    y = y - 6
                     chart:ClearAllPoints()
                     chart:SetPoint("TOPLEFT", mainFrame, "TOPLEFT", PAD, y)
                     chart:Show()
-                    y = y - (14 + CHART_PLOT_H + 2) - 5
+                    y = y - (14 + CHART_PLOT_H + 2)
                 else
                     chart:Hide()
                 end
             end
         end
 
-        mainFrame:SetSize(HUD_WIDTH, math.abs(y) + PAD - 2)
+        mainFrame:SetSize(HUD_WIDTH, math.abs(y) + PAD)
     end
 
     if ns.db.visible then
@@ -630,7 +653,7 @@ function UI.Refresh(cur)
     local probe = ns.probe and ns.probe.GetState() or nil
     local lossPct = probe and probe.lossPct or 0
     local health = probe and probe.health or "Good"
-    local memKB = cur.addonMemKB > 0 and cur.addonMemKB or cur.luaMemKB
+    local memKB = cur.luaMemKB > 0 and cur.luaMemKB or cur.addonMemKB
 
     if not mainFrame:IsShown() then
         return
@@ -640,11 +663,18 @@ function UI.Refresh(cur)
         local fr, fg, fb = Kit.FpsColor(cur.fps)
         local pr, pg, pb = Kit.PingColor(cur.worldPing)
         local lr, lg, lb = Kit.LossColor(lossPct)
-        local fpsHex = string.format("|cff%02x%02x%02x%.0f|r", fr * 255, fg * 255, fb * 255, cur.fps)
+        local sep = "|cff3d4f63 || |r"
+        local fpsHex = string.format("|cff%02x%02x%02x%.0f|r |cff8fa2b8FPS|r", fr * 255, fg * 255, fb * 255, cur.fps)
         local pingHex = string.format("|cff%02x%02x%02x%dms|r", pr * 255, pg * 255, pb * 255, cur.worldPing)
         local lossHex = string.format("|cff%02x%02x%02x%.1f%%|r", lr * 255, lg * 255, lb * 255, lossPct)
-        local cpuStr = cur.overallCpuMs and string.format("%.2fms", cur.overallCpuMs) or "n/a"
-        cText:SetText(string.format("%s FPS  |  %s  |  %s  |  %s", fpsHex, pingHex, lossHex, cpuStr))
+        local cpuStr
+        if cur.overallCpuMs then
+            local cr, cg, cb = Kit.CpuColor(cur.overallCpuMs)
+            cpuStr = string.format("|cff8fa2b8CPU|r |cff%02x%02x%02x%.2fms|r", cr * 255, cg * 255, cb * 255, cur.overallCpuMs)
+        else
+            cpuStr = "|cff8fa2b8CPU|r n/a"
+        end
+        cText:SetText(fpsHex .. sep .. pingHex .. sep .. lossHex .. sep .. cpuStr)
         return
     end
 
@@ -655,7 +685,8 @@ function UI.Refresh(cur)
         cards.fps.mainVal:SetText(string.format("%.0f", cur.fps))
         cards.fps.mainVal:SetTextColor(r, g, b)
         cards.fps.topRight:SetText(string.format("1%%L %.0f", cur.fps1Low))
-        cards.fps.subVal:SetText(string.format("%.1f ms", cur.maxFrameMs > 0 and cur.maxFrameMs or cur.frameMs))
+        local avgMs = cur.avgFrameMs > 0 and cur.avgFrameMs or (cur.fps > 0 and (1000 / cur.fps) or cur.frameMs)
+        cards.fps.subVal:SetText(string.format("%.1f ms", avgMs))
     end
 
     -- KPI 2: Ping
@@ -686,7 +717,7 @@ function UI.Refresh(cur)
             cards.cpu.mainVal:SetText(string.format("%.2f ms", cur.overallCpuMs))
             cards.cpu.mainVal:SetTextColor(r, g, b)
             cards.cpu.topRight:SetText(Kit.FormatMemory(memKB))
-            cards.cpu.subVal:SetText(cur.appCpuMs and string.format("App %.1f", cur.appCpuMs) or "")
+            cards.cpu.subVal:SetText(cur.appCpuMs and string.format("App %.1fms", cur.appCpuMs) or "")
         else
             cards.cpu.accent:SetColorTexture(unpack(Kit.COLORS.accent))
             cards.cpu.mainVal:SetText(Kit.FormatMemory(memKB))
@@ -698,9 +729,10 @@ function UI.Refresh(cur)
 
     -- Status ribbon
     ribbonLeft:SetText(string.format("BW  %.1f in / %.1f out KB/s", cur.bwIn, cur.bwOut))
-    local frzCol = cur.freezeCount > 0 and "|cffff5555" or "|cff42e080"
+    local frzCol = cur.freezeCount > 0 and "|cffff5555" or "|cff8fa2b8"
+    local stutCol = cur.stutterCount > 0 and "|cffffc838" or "|cff8fa2b8"
     local spkCol = cur.pingSpikeCount > 0 and "|cffffc838" or "|cff8fa2b8"
-    ribbonRight:SetText(string.format("%sFrz %d|r  |cff8fa2b8Stut %d|r  %sSpk %d|r", frzCol, cur.freezeCount, cur.stutterCount, spkCol, cur.pingSpikeCount))
+    ribbonRight:SetText(string.format("%sFrz %d|r  %sStut %d|r  %sSpk %d|r", frzCol, cur.freezeCount, stutCol, cur.stutterCount, spkCol, cur.pingSpikeCount))
 
     -- 60-second area+cap charts
     if charts.fps:IsShown() then
@@ -724,8 +756,8 @@ function UI.Refresh(cur)
         end)
     end
     if charts.cpu:IsShown() then
-        Kit.UpdateAreaChart(charts.cpu, ns.stats.history.addonCpuMs, Kit.SCALE_STEPS.cpu, Kit.CpuColor, function(_, nowVal, hi)
-            return string.format("add %.2f  app %.1f  pk %.1f", nowVal, cur.appCpuMs or 0, hi)
+        Kit.UpdateAreaChart(charts.cpu, ns.stats.history.addonCpuMs, Kit.SCALE_STEPS.cpu, Kit.CpuColor, function(_, nowVal, fgHi)
+            return string.format("|cff42e080add|r %.2f (pk %.2f)  |cff6bb8ffapp|r %.1f", nowVal, fgHi, cur.appCpuMs or 0)
         end, ns.stats.history.appCpuMs)
     end
     if charts.memory:IsShown() then
@@ -866,7 +898,7 @@ local function buildUI()
     recBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
     -- Header action buttons (right to left)
-    closeBtn = Kit.CreateButton(headerBar, 18, 16, "x", function()
+    closeBtn = Kit.CreateButton(headerBar, 18, 16, "X", function()
         ns.db.visible = false
         UI.ApplyLayout()
         ns.Print("HUD hidden. Click PerfScope in the Addon Compartment or run /perfscope show.")
@@ -886,11 +918,15 @@ local function buildUI()
     end, "Open Analytics Dashboard")
     dashBtn:SetPoint("RIGHT", lockBtn, "LEFT", -3, 0)
 
-    compactBtn = Kit.CreateButton(headerBar, 18, 16, "-", function()
+    compactBtn = Kit.CreateButton(headerBar, 18, 16, "", function()
         ns.db.compact = true
         UI.ApplyLayout()
         UI.Refresh(ns.stats.current)
     end, "Switch to Compact Strip")
+    local minusBar = compactBtn:CreateTexture(nil, "OVERLAY")
+    minusBar:SetPoint("CENTER", compactBtn, "CENTER", 0, 0)
+    minusBar:SetSize(8, 2)
+    minusBar:SetColorTexture(Kit.COLORS.text[1], Kit.COLORS.text[2], Kit.COLORS.text[3], 0.95)
     compactBtn:SetPoint("RIGHT", dashBtn, "LEFT", -3, 0)
 
     -- Compact strip bar
@@ -898,20 +934,48 @@ local function buildUI()
     compactBar:SetAllPoints(mainFrame)
     compactBar:Hide()
 
-    cRecDot = compactBar:CreateTexture(nil, "OVERLAY")
+    cRecBtn = CreateFrame("Button", nil, compactBar)
+    cRecBtn:SetPoint("LEFT", compactBar, "LEFT", 6, 0)
+    cRecBtn:SetSize(14, 16)
+    cRecDot = cRecBtn:CreateTexture(nil, "OVERLAY")
     cRecDot:SetSize(6, 6)
-    cRecDot:SetPoint("LEFT", compactBar, "LEFT", 8, 0)
+    cRecDot:SetPoint("CENTER", cRecBtn, "CENTER", 0, 0)
+    cRecBtn:SetScript("OnClick", function()
+        if ns.recorder.IsRecording() then
+            ns.recorder.StopSession()
+            ns.Print("Recording paused.")
+        else
+            ns.recorder.StartSession()
+            ns.Print("Started a new recording session.")
+        end
+        UI.Refresh(ns.stats.current)
+        if ns.dashboard and ns.dashboard.Refresh then ns.dashboard.Refresh() end
+    end)
+    cRecBtn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(ns.recorder.IsRecording() and "Recording active (click to stop)" or "Recording idle (click to start)", 0.9, 0.95, 1)
+        GameTooltip:Show()
+    end)
+    cRecBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
     cText = compactBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    cText:SetPoint("LEFT", cRecDot, "RIGHT", 6, 0)
+    cText:SetPoint("LEFT", cRecBtn, "RIGHT", 3, 0)
     Kit.SetFontSize(cText, 10, "")
     cText:SetText("--")
 
-    cExpandBtn = Kit.CreateButton(compactBar, 18, 16, "+", function()
+    cExpandBtn = Kit.CreateButton(compactBar, 18, 16, "", function()
         ns.db.compact = false
         UI.ApplyLayout()
         UI.Refresh(ns.stats.current)
     end, "Expand to Full HUD")
+    local plusH = cExpandBtn:CreateTexture(nil, "OVERLAY")
+    plusH:SetPoint("CENTER", cExpandBtn, "CENTER", 0, 0)
+    plusH:SetSize(8, 2)
+    plusH:SetColorTexture(Kit.COLORS.text[1], Kit.COLORS.text[2], Kit.COLORS.text[3], 0.95)
+    local plusV = cExpandBtn:CreateTexture(nil, "OVERLAY")
+    plusV:SetPoint("CENTER", cExpandBtn, "CENTER", 0, 0)
+    plusV:SetSize(2, 8)
+    plusV:SetColorTexture(Kit.COLORS.text[1], Kit.COLORS.text[2], Kit.COLORS.text[3], 0.95)
     cExpandBtn:SetPoint("RIGHT", compactBar, "RIGHT", -5, 0)
 
     cDashBtn = Kit.CreateButton(compactBar, 18, 16, "D", function()
@@ -960,7 +1024,7 @@ local function buildUI()
     local pillW = math.floor((innerW - (pillGap * (#GRAPH_ORDER - 1))) / #GRAPH_ORDER)
     for idx, spec in ipairs(GRAPH_ORDER) do
         local key = spec.key
-        local pill = Kit.CreateButton(pillBar, pillW, 16, spec.pill, function()
+        local pill = Kit.CreateButton(pillBar, pillW, 18, spec.pill, function()
             ns.db.graphs[key] = not ns.db.graphs[key]
             UI.ApplyLayout()
             UI.Refresh(ns.stats.current)

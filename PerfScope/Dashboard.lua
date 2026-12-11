@@ -3,8 +3,8 @@ local addonName, ns = ...
 local Dashboard = {}
 ns.dashboard = Dashboard
 
-local WIN_W = 556
-local WIN_H = 436
+local WIN_W = 590
+local WIN_H = 446
 local PAD = 10
 local HEADER_H = 28
 local TAB_H = 24
@@ -98,6 +98,9 @@ end
 local function refreshOverview()
     local Kit = ns.uiKit
     local cur = ns.stats.current
+    if not (ns.stats.environment and ns.stats.environment.realm) then
+        ns.stats.CaptureEnvironment()
+    end
     local env = ns.stats.environment or {}
 
     Kit.UpdateAreaChart(overviewCharts.fps, ns.stats.history.fps, Kit.SCALE_STEPS.fps, Kit.FpsColor, function(lo, nowVal, hi)
@@ -109,23 +112,37 @@ local function refreshOverview()
     Kit.UpdateAreaChart(overviewCharts.frametime, ns.stats.history.frameMs, Kit.SCALE_STEPS.frametime, Kit.FrameTimeColor, function(_, nowVal, hi)
         return string.format("avg %.1f  p99 %.1f  pk %.1f ms", cur.avgFrameMs, cur.p99FrameMs, hi)
     end)
-    Kit.UpdateAreaChart(overviewCharts.cpu, ns.stats.history.addonCpuMs, Kit.SCALE_STEPS.cpu, Kit.CpuColor, function(_, nowVal, hi)
-        return string.format("add %.2f  app %.1f  pk %.1f ms", nowVal, cur.appCpuMs or 0, hi)
+    Kit.UpdateAreaChart(overviewCharts.cpu, ns.stats.history.addonCpuMs, Kit.SCALE_STEPS.cpu, Kit.CpuColor, function(_, nowVal, fgHi)
+        return string.format("|cff42e080add|r %.2f (pk %.2f)  |cff6bb8ffapp|r %.1f ms", nowVal, fgHi, cur.appCpuMs or 0)
     end, ns.stats.history.appCpuMs)
 
     local probe = ns.probe and ns.probe.GetState() or nil
+    local realmDisplay = (env.realm and env.realm ~= "") and env.realm or nil
+    local regionLine = realmDisplay
+        and string.format("|cff8fa2b8Region / Realm:|r %s / %s", tostring(env.region or "?"), realmDisplay)
+        or string.format("|cff8fa2b8Region:|r %s", tostring(env.region or "?"))
+
+    local rsNum = tonumber(env.renderScale)
+    local scaleStr = rsNum and string.format("%d%%", math.floor(rsNum * 100 + 0.5)) or "100%"
+    local vsyncStr = env.vsync == "1" and "On" or (env.vsync == "0" and "Off" or "?")
+    local zoneStr = (cur.instanceType and cur.instanceType ~= "" and cur.instanceType ~= "none")
+        and string.format("%s (%s)", tostring(cur.zone or "?"), tostring(cur.instanceType))
+        or tostring(cur.zone or "?")
+    local groupStr = (cur.groupSize or 1) > 1 and ("Group " .. cur.groupSize) or "Solo"
+    local combatStr = cur.inCombat and "|cffff6b6bIn Combat|r" or "Idle"
+
     local leftSpec = table.concat({
         string.format("|cff8fa2b8Client:|r %s (%s)  |cff8fa2b8IF:|r %s", tostring(env.clientVersion or "?"), tostring(env.buildNumber or "?"), tostring(env.interfaceVersion or "?")),
-        string.format("|cff8fa2b8Region / Realm:|r %s / %s", tostring(env.region or "?"), tostring(env.realm or "?")),
-        string.format("|cff8fa2b8Graphics:|r %s  |  %s  |  Scale %s", tostring(env.gxApi or "?"), tostring(env.physicalRes or "?"), tostring(env.renderScale or "1")),
+        regionLine,
+        string.format("|cff8fa2b8Graphics:|r %s  |  %s  |  Scale %s", tostring(env.gxApi or "?"), tostring(env.physicalRes or "?"), scaleStr),
         string.format("|cff8fa2b8GPU:|r %s", tostring(env.gxAdapter or "System Default")),
-        string.format("|cff8fa2b8Frame Cap / VSync:|r maxFPS=%s  bg=%s  vsync=%s", tostring(env.maxFPS or "0"), tostring(env.maxFPSBk or "0"), tostring(env.vsync or "?")),
+        string.format("|cff8fa2b8Caps:|r maxFPS=%s  bg=%s  VSync=%s", tostring(env.maxFPS or "0"), tostring(env.maxFPSBk or "0"), vsyncStr),
     }, "\n")
 
     local rightSpec = table.concat({
-        string.format("|cff8fa2b8Zone:|r %s (%s)", tostring(cur.zone or "?"), tostring(cur.instanceType or "none")),
-        string.format("|cff8fa2b8Context:|r %s  |  Group %d  |  AddOns %s/%s", cur.inCombat and "In Combat" or "Out of Combat", cur.groupSize or 1, tostring(env.loadedAddOns or "?"), tostring(env.totalAddOns or "?")),
-        string.format("|cff8fa2b8Network:|r %s/%s  |  Nagle=%s  |  SQW=%s", cur.homeIpType, cur.worldIpType, env.disableServerNagle == "1" and "Off" or "On", tostring(env.spellQueueWindow or "?")),
+        string.format("|cff8fa2b8Zone:|r %s", zoneStr),
+        string.format("|cff8fa2b8Context:|r %s  |  %s  |  AddOns %s/%s", combatStr, groupStr, tostring(env.loadedAddOns or "?"), tostring(env.totalAddOns or "?")),
+        string.format("|cff8fa2b8Network:|r %s/%s  |  Nagle=%s  |  SQW=%s", cur.homeIpType, cur.worldIpType, env.disableServerNagle == "1" and "Off" or (env.disableServerNagle == "0" and "On" or "?"), tostring(env.spellQueueWindow or "?")),
         string.format("|cff8fa2b8Bandwidth:|r %.2f in / %.2f out KB/s", cur.bwIn, cur.bwOut),
         string.format("|cff8fa2b8Net Health:|r %.1f%% [%s]  |  Frz %d  Stut %d  Spk %d", probe and probe.lossPct or 0, probe and probe.health or "Good", cur.freezeCount, cur.stutterCount, cur.pingSpikeCount),
     }, "\n")
@@ -201,8 +218,9 @@ local function refreshSessionDetail()
 
     local s = sess.summary or {}
     local n = math.max(1, s.sampleCount or 0)
+    local wn = math.max(1, s.worldPingCount or n)
     local avgFps = (s.fpsSum or 0) / n
-    local avgWorld = (s.worldPingSum or 0) / n
+    local avgWorld = (s.worldPingSum or 0) / wn
     local avgHome = (s.homePingSum or 0) / n
 
     local lines = {
@@ -304,6 +322,10 @@ local function selectTab(name)
             panel:Hide()
         end
     end
+    if name == "addons" and ns.stats then
+        ns.stats.RefreshAddonCpu()
+        ns.stats.RefreshAddonMemory(false)
+    end
     Dashboard.Refresh()
 end
 
@@ -375,7 +397,7 @@ local function buildDashboard()
     ver:SetTextColor(Kit.COLORS.muted[1], Kit.COLORS.muted[2], Kit.COLORS.muted[3])
     ver:SetText("v" .. ns.version)
 
-    local close = Kit.CreateButton(hdr, 22, 18, "x", function() frame:Hide() end, "Close Dashboard")
+    local close = Kit.CreateButton(hdr, 22, 18, "X", function() frame:Hide() end, "Close Dashboard")
     close:SetPoint("RIGHT", hdr, "RIGHT", -6, 0)
 
     -- Tab bar
@@ -406,7 +428,7 @@ local function buildDashboard()
     do
         local p = tabPanels.overview
         local chartW = math.floor((innerW - 10) / 2)
-        local chartH = 54
+        local chartH = 88
 
         overviewCharts.fps = Kit.CreateAreaChart(p, chartW, chartH, "FPS (60s)", 60, false)
         overviewCharts.fps:SetPoint("TOPLEFT", p, "TOPLEFT", 0, 0)
@@ -414,28 +436,28 @@ local function buildDashboard()
         overviewCharts.ping = Kit.CreateAreaChart(p, chartW, chartH, "World Ping (ms)", 60, false)
         overviewCharts.ping:SetPoint("TOPLEFT", overviewCharts.fps, "TOPRIGHT", 10, 0)
 
-        overviewCharts.frametime = Kit.CreateAreaChart(p, chartW, chartH, "Frame Time Peak (ms)", 60, false)
+        overviewCharts.frametime = Kit.CreateAreaChart(p, chartW, chartH, "Frame Time (ms)", 60, false)
         overviewCharts.frametime:SetPoint("TOPLEFT", overviewCharts.fps, "BOTTOMLEFT", 0, -10)
 
-        overviewCharts.cpu = Kit.CreateAreaChart(p, chartW, chartH, "CPU Addons / App (ms)", 60, true)
+        overviewCharts.cpu = Kit.CreateAreaChart(p, chartW, chartH, "CPU (ms)", 60, true)
         overviewCharts.cpu:SetPoint("TOPLEFT", overviewCharts.frametime, "TOPRIGHT", 10, 0)
 
-        local specBox = createSectionCard(p, innerW, 134, "Client, Hardware & Network Context")
+        local specBox = createSectionCard(p, innerW, 138, "Client, Hardware & Network Context")
         specBox:SetPoint("BOTTOMLEFT", p, "BOTTOMLEFT", 0, 0)
 
-        local halfW = math.floor((innerW - 24) / 2)
+        local halfW = math.floor((innerW - 28) / 2)
         local leftFs = specBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        leftFs:SetPoint("TOPLEFT", specBox, "TOPLEFT", 10, -24)
+        leftFs:SetPoint("TOPLEFT", specBox, "TOPLEFT", 10, -26)
         leftFs:SetWidth(halfW)
         leftFs:SetJustifyH("LEFT")
-        leftFs:SetSpacing(5)
+        leftFs:SetSpacing(6)
         Kit.SetFontSize(leftFs, 10, "")
 
         local rightFs = specBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        rightFs:SetPoint("TOPLEFT", leftFs, "TOPRIGHT", 10, 0)
+        rightFs:SetPoint("TOPLEFT", leftFs, "TOPRIGHT", 12, 0)
         rightFs:SetWidth(halfW)
         rightFs:SetJustifyH("LEFT")
-        rightFs:SetSpacing(5)
+        rightFs:SetSpacing(6)
         Kit.SetFontSize(rightFs, 10, "")
 
         envLines.left = leftFs
@@ -449,24 +471,24 @@ local function buildDashboard()
         local p = tabPanels.addons
         local colW = math.floor((innerW - 10) / 2)
 
-        local cpuCard = createSectionCard(p, colW, 318, "Top 10 Addons by CPU (C_AddOnProfiler)")
+        local cpuCard = createSectionCard(p, colW, 334, "Top 10 Addons by CPU (C_AddOnProfiler)")
         cpuCard:SetPoint("TOPLEFT", p, "TOPLEFT", 0, 0)
 
-        local memCard = createSectionCard(p, colW, 318, "Top 10 Addons by Memory")
+        local memCard = createSectionCard(p, colW, 334, "Top 10 Addons by Memory")
         memCard:SetPoint("TOPLEFT", cpuCard, "TOPRIGHT", 10, 0)
 
         for i = 1, 10 do
             local cb = createDetailsBar(cpuCard, colW - 14, Kit.COLORS.good)
-            cb:SetPoint("TOPLEFT", cpuCard, "TOPLEFT", 7, -24 - (i - 1) * 28)
+            cb:SetPoint("TOPLEFT", cpuCard, "TOPLEFT", 7, -26 - (i - 1) * 30)
             cpuBars[i] = cb
 
             local mb = createDetailsBar(memCard, colW - 14, Kit.COLORS.accent)
-            mb:SetPoint("TOPLEFT", memCard, "TOPLEFT", 7, -24 - (i - 1) * 28)
+            mb:SetPoint("TOPLEFT", memCard, "TOPLEFT", 7, -26 - (i - 1) * 30)
             memBars[i] = mb
         end
 
         local refreshBtn = Kit.CreateButton(p, 110, 22, "Refresh Now", function()
-            ns.stats.RefreshAddonBreakdown()
+            ns.stats.RefreshAddonBreakdown(true)
             refreshAddons()
         end)
         refreshBtn:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", 0, 0)
@@ -477,10 +499,10 @@ local function buildDashboard()
     -- ------------------------------------------------------------------------
     do
         local p = tabPanels.sessions
-        local listW = 196
+        local listW = 208
         local detailW = innerW - listW - 10
 
-        local listBox = createSectionCard(p, listW, 314, "Saved Sessions (Newest First)")
+        local listBox = createSectionCard(p, listW, 334, "Saved Sessions (Newest First)")
         listBox:SetPoint("TOPLEFT", p, "TOPLEFT", 0, 0)
 
         for i = 1, 11 do
@@ -488,7 +510,7 @@ local function buildDashboard()
                 selectedSessionIdx = self.sessionIdx
                 refreshSessions()
             end)
-            btn:SetPoint("TOPLEFT", listBox, "TOPLEFT", 6, -24 - (i - 1) * 25)
+            btn:SetPoint("TOPLEFT", listBox, "TOPLEFT", 6, -24 - (i - 1) * 27)
             btn.label:ClearAllPoints()
             btn.label:SetPoint("LEFT", btn, "LEFT", 6, 0)
             btn.label:SetWidth(listW - 24)
@@ -499,7 +521,7 @@ local function buildDashboard()
             sessionButtons[i] = btn
         end
 
-        local detailBox = createSectionCard(p, detailW, 314, nil)
+        local detailBox = createSectionCard(p, detailW, 334, nil)
         detailBox:SetPoint("TOPLEFT", listBox, "TOPRIGHT", 10, 0)
 
         sessionDetailTitle = detailBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -557,10 +579,10 @@ local function buildDashboard()
     -- ------------------------------------------------------------------------
     do
         local p = tabPanels.settings
-        local leftW = 248
+        local leftW = 260
         local rightW = innerW - leftW - 10
 
-        local cfgBox = createSectionCard(p, leftW, 344, "HUD & Recording Settings")
+        local cfgBox = createSectionCard(p, leftW, 364, "HUD & Recording Settings")
         cfgBox:SetPoint("TOPLEFT", p, "TOPLEFT", 0, 0)
 
         local function addToggleRow(idx, label, getter, setter)
@@ -651,7 +673,7 @@ local function buildDashboard()
         resetBtn:SetPoint("BOTTOMLEFT", cfgBox, "BOTTOMLEFT", 10, 8)
 
         -- Right column: Live API Audit & Diagnostics
-        local apiBox = createSectionCard(p, rightW, 344, "Live WoW Forever API Audit")
+        local apiBox = createSectionCard(p, rightW, 364, "Live WoW Forever API Audit")
         apiBox:SetPoint("TOPLEFT", cfgBox, "TOPRIGHT", 10, 0)
 
         auditText = apiBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -680,6 +702,7 @@ end
 function Dashboard.Show()
     buildDashboard()
     frame:Show()
+    frame:Raise()
     Dashboard.Refresh()
 end
 
@@ -695,6 +718,7 @@ function Dashboard.Toggle()
         frame:Hide()
     else
         frame:Show()
+        frame:Raise()
         Dashboard.Refresh()
     end
 end

@@ -5,7 +5,7 @@ ns.stats = Stats
 
 local HISTORY_SIZE = 60
 local FRAME_WINDOW_SIZE = 240
-local MEM_SCAN_INTERVAL = 10.0
+local CPU_SCAN_INTERVAL = 10.0
 local LOADING_GRACE_SECONDS = 3.5
 
 local getNumAddOns = (C_AddOns and C_AddOns.GetNumAddOns) or GetNumAddOns
@@ -123,7 +123,8 @@ Stats.current = {
 }
 
 local sampleElapsed = 0
-local memScanElapsed = MEM_SCAN_INTERVAL
+local cpuScanElapsed = CPU_SCAN_INTERVAL
+local lastMemScanAt = 0
 local windowMaxFrameMs = 0
 local lastWorldPing = nil
 local lastHomePing = nil
@@ -187,6 +188,11 @@ function Stats.CaptureEnvironment()
 
     local okReg, regName = safeCall(GetCurrentRegionName)
     local okRegId, regId = safeCall(GetCurrentRegion)
+    local realmName = GetRealmName()
+    local okNorm, normRealm = safeCall(GetNormalizedRealmName)
+    if (not realmName or realmName == "") and okNorm and normRealm and normRealm ~= "" then
+        realmName = normRealm
+    end
 
     Stats.environment = {
         clientVersion = buildVer,
@@ -195,8 +201,8 @@ function Stats.CaptureEnvironment()
         interfaceVersion = iface,
         region = okReg and regName or nil,
         regionId = okRegId and regId or nil,
-        realm = GetRealmName(),
-        normalizedRealm = safeCall(GetNormalizedRealmName) and GetNormalizedRealmName() or nil,
+        realm = (realmName and realmName ~= "") and realmName or nil,
+        normalizedRealm = (okNorm and normRealm and normRealm ~= "") and normRealm or nil,
         physicalRes = string.format("%dx%d", physW, physH),
         windowRes = (winW and winH) and string.format("%dx%d", winW, winH) or nil,
         uiScale = round2(UIParent and UIParent:GetEffectiveScale() or 1),
@@ -266,19 +272,8 @@ function Stats.RunApiAudit()
     return Stats.apiAudit
 end
 
-function Stats.RefreshAddonBreakdown()
-    local count = getNumAddOns and getNumAddOns() or 0
-    local memList = {}
-    local cpuList = {}
-    local totalMem = 0
-    local selfMem = 0
-
-    local hasMem = (type(UpdateAddOnMemoryUsage) == "function" and type(GetAddOnMemoryUsage) == "function")
-    if hasMem then
-        UpdateAddOnMemoryUsage()
-        selfMem = GetAddOnMemoryUsage(addonName) or 0
-    end
-
+-- Fast per-addon CPU scan using C_AddOnProfiler (safe to run periodically).
+function Stats.RefreshAddonCpu()
     local hasCpu = Stats.current.profilerEnabled
         and C_AddOnProfiler
         and C_AddOnProfiler.GetAddOnMetric
@@ -286,20 +281,19 @@ function Stats.RefreshAddonBreakdown()
         and Enum.AddOnProfilerMetric
         and Enum.AddOnProfilerMetric.RecentAverageTime
 
-    local recentKey = hasCpu and Enum.AddOnProfilerMetric.RecentAverageTime or nil
-    local peakKey = hasCpu and Enum.AddOnProfilerMetric.PeakTime or nil
+    if not hasCpu then
+        return
+    end
+
+    local count = getNumAddOns and getNumAddOns() or 0
+    local cpuList = {}
+    local recentKey = Enum.AddOnProfilerMetric.RecentAverageTime
+    local peakKey = Enum.AddOnProfilerMetric.PeakTime
 
     for i = 1, count do
         if not isAddOnLoaded or isAddOnLoaded(i) then
             local name = getAddOnInfo and getAddOnInfo(i) or ("AddOn#" .. i)
-            if hasMem then
-                local mem = GetAddOnMemoryUsage(i) or 0
-                totalMem = totalMem + mem
-                if mem > 0 then
-                    table.insert(memList, { name = name, kb = mem })
-                end
-            end
-            if hasCpu and name then
+            if name then
                 local okC, recentMs = safeCall(C_AddOnProfiler.GetAddOnMetric, name, recentKey)
                 if okC and type(recentMs) == "number" and recentMs > 0 then
                     local okP, peakMs = false, nil
@@ -316,29 +310,65 @@ function Stats.RefreshAddonBreakdown()
         end
     end
 
-    if hasMem then
-        table.sort(memList, function(a, b) return a.kb > b.kb end)
-        local topMem = {}
-        for i = 1, math.min(10, #memList) do
-            topMem[i] = memList[i]
-        end
-        Stats.current.addonMemKB = totalMem
-        Stats.current.selfMemKB = selfMem
-        Stats.current.topMemAddons = topMem
+    table.sort(cpuList, function(a, b) return a.ms > b.ms end)
+    local topCpu = {}
+    for i = 1, math.min(10, #cpuList) do
+        topCpu[i] = cpuList[i]
     end
-
-    if hasCpu then
-        table.sort(cpuList, function(a, b) return a.ms > b.ms end)
-        local topCpu = {}
-        for i = 1, math.min(10, #cpuList) do
-            topCpu[i] = cpuList[i]
-        end
-        Stats.current.topCpuAddons = topCpu
-    end
+    Stats.current.topCpuAddons = topCpu
 end
 
--- Backwards-compatible alias
-Stats.RefreshAddonMemory = Stats.RefreshAddonBreakdown
+-- Expensive per-addon memory walk (UpdateAddOnMemoryUsage can stall 20-50ms on
+-- large Lua heaps). Call only on-demand (Top Addons tab, /perfscope top, Refresh).
+function Stats.RefreshAddonMemory(force)
+    local hasMem = (type(UpdateAddOnMemoryUsage) == "function" and type(GetAddOnMemoryUsage) == "function")
+    if not hasMem then
+        return
+    end
+    if not force and Stats.current.inCombat then
+        return
+    end
+
+    local now = GetTime()
+    if not force and lastMemScanAt > 0 and (now - lastMemScanAt) < 30.0 then
+        return
+    end
+    lastMemScanAt = now
+
+    UpdateAddOnMemoryUsage()
+
+    local count = getNumAddOns and getNumAddOns() or 0
+    local memList = {}
+    local totalMem = 0
+    local selfMem = GetAddOnMemoryUsage(addonName) or 0
+
+    for i = 1, count do
+        if not isAddOnLoaded or isAddOnLoaded(i) then
+            local name = getAddOnInfo and getAddOnInfo(i) or ("AddOn#" .. i)
+            local mem = GetAddOnMemoryUsage(i) or 0
+            totalMem = totalMem + mem
+            if mem > 0 then
+                table.insert(memList, { name = name, kb = mem })
+            end
+        end
+    end
+
+    table.sort(memList, function(a, b) return a.kb > b.kb end)
+    local topMem = {}
+    for i = 1, math.min(10, #memList) do
+        topMem[i] = memList[i]
+    end
+    Stats.current.addonMemKB = totalMem
+    Stats.current.selfMemKB = selfMem
+    Stats.current.topMemAddons = topMem
+end
+
+function Stats.RefreshAddonBreakdown(includeMemory)
+    Stats.RefreshAddonCpu()
+    if includeMemory then
+        Stats.RefreshAddonMemory(true)
+    end
+end
 
 local function sampleProfiler(cur)
     if not (C_AddOnProfiler and C_AddOnProfiler.IsEnabled and Enum and Enum.AddOnProfilerMetric) then
@@ -407,11 +437,23 @@ local function takeSample()
     local db = ns.db
     local cur = Stats.current
     local now = GetTime()
+    local inGrace = now < ignoreFreezeUntil
 
     -- Frame rate, peak frame time, and 1% Low FPS
-    cur.fps = GetFramerate() or 0
-    cur.maxFrameMs = windowMaxFrameMs
-    windowMaxFrameMs = 0
+    local rawFps = GetFramerate() or 0
+    if not inGrace then
+        cur.fps = rawFps
+    elseif rawFps > 0 and rawFps <= 500 then
+        cur.fps = rawFps
+    end
+
+    if inGrace then
+        windowMaxFrameMs = 0
+        cur.maxFrameMs = 0
+    else
+        cur.maxFrameMs = windowMaxFrameMs
+        windowMaxFrameMs = 0
+    end
     computeFramePercentiles(cur)
 
     -- Network bandwidth & latency (capture ALL return values safely)
@@ -431,52 +473,54 @@ local function takeSample()
 
     -- Passive world & home ping jitter, rolling baseline, and spike tracking
     local spikedThisTick = false
-    if lastWorldPing ~= nil and cur.worldPing > 0 then
-        local delta = math.abs(cur.worldPing - lastWorldPing)
-        if delta > 0 then
-            cur.worldJitter = cur.worldJitter * 0.7 + delta * 0.3
-        else
-            cur.worldJitter = cur.worldJitter * 0.85
-        end
-
-        if cur.worldBaseline == nil then
-            cur.worldBaseline = cur.worldPing
-        else
-            -- Slow EMA baseline that resists single spikes
-            local clamped = math.min(cur.worldPing, cur.worldBaseline * 2 + 30)
-            cur.worldBaseline = cur.worldBaseline * 0.92 + clamped * 0.08
-        end
-
-        local spikeDelta = db and db.pingSpikeDeltaMs or 80
-        local spikeAbs = db and db.pingSpikeAbsMs or 200
-        local isSpike = (cur.worldPing - lastWorldPing >= spikeDelta)
-            or (cur.worldPing >= spikeAbs and lastWorldPing < spikeAbs)
-        if isSpike then
-            spikedThisTick = true
-            if (now - lastSpikeAt) >= 5.0 then
-                lastSpikeAt = now
-                cur.pingSpikeCount = cur.pingSpikeCount + 1
-                ns.FireCallback("PING_SPIKE", cur.worldPing, lastWorldPing)
+    if not inGrace then
+        if lastWorldPing ~= nil and cur.worldPing > 0 then
+            local delta = math.abs(cur.worldPing - lastWorldPing)
+            if delta > 0 then
+                cur.worldJitter = cur.worldJitter * 0.7 + delta * 0.3
+            else
+                cur.worldJitter = cur.worldJitter * 0.85
             end
-        end
-    elseif cur.worldPing > 0 then
-        cur.worldBaseline = cur.worldPing
-    end
-    if cur.worldPing > 0 then
-        lastWorldPing = cur.worldPing
-    end
 
-    if lastHomePing ~= nil and cur.homePing > 0 then
-        local hDelta = math.abs(cur.homePing - lastHomePing)
-        cur.homeJitter = hDelta > 0 and (cur.homeJitter * 0.7 + hDelta * 0.3) or (cur.homeJitter * 0.85)
-    end
-    if cur.homePing > 0 then
-        lastHomePing = cur.homePing
+            if cur.worldBaseline == nil then
+                cur.worldBaseline = cur.worldPing
+            else
+                -- Slow EMA baseline that resists single spikes
+                local clamped = math.min(cur.worldPing, cur.worldBaseline * 2 + 30)
+                cur.worldBaseline = cur.worldBaseline * 0.92 + clamped * 0.08
+            end
+
+            local spikeDelta = db and db.pingSpikeDeltaMs or 80
+            local spikeAbs = db and db.pingSpikeAbsMs or 200
+            local isSpike = (cur.worldPing - lastWorldPing >= spikeDelta)
+                or (cur.worldPing >= spikeAbs and lastWorldPing < spikeAbs)
+            if isSpike then
+                spikedThisTick = true
+                if (now - lastSpikeAt) >= 5.0 then
+                    lastSpikeAt = now
+                    cur.pingSpikeCount = cur.pingSpikeCount + 1
+                    ns.FireCallback("PING_SPIKE", cur.worldPing, lastWorldPing)
+                end
+            end
+        elseif cur.worldPing > 0 then
+            cur.worldBaseline = cur.worldPing
+        end
+        if cur.worldPing > 0 then
+            lastWorldPing = cur.worldPing
+        end
+
+        if lastHomePing ~= nil and cur.homePing > 0 then
+            local hDelta = math.abs(cur.homePing - lastHomePing)
+            cur.homeJitter = hDelta > 0 and (cur.homeJitter * 0.7 + hDelta * 0.3) or (cur.homeJitter * 0.85)
+        end
+        if cur.homePing > 0 then
+            lastHomePing = cur.homePing
+        end
     end
 
     -- Passive bandwidth stall detection (ignoring loading screens)
     local stalledThisTick = false
-    if now >= ignoreFreezeUntil and cur.bwIn == 0 and cur.bwOut == 0 then
+    if not inGrace and cur.bwIn == 0 and cur.bwOut == 0 then
         stalledThisTick = true
         cur.bwStallTicks = cur.bwStallTicks + 1
     end
@@ -501,36 +545,47 @@ local function takeSample()
     local okStream, streamStatus = safeCall(GetFileStreamingStatus)
     cur.streamingStatus = okStream and streamStatus or nil
 
-    -- Memory (Lua heap every tick; full addon memory + CPU top-5 every MEM_SCAN_INTERVAL)
+    -- Memory (instant Lua heap every tick; fast CPU top-10 every CPU_SCAN_INTERVAL;
+    -- expensive UpdateAddOnMemoryUsage is strictly on-demand to prevent frame hitches)
     cur.luaMemKB = collectgarbage("count") or 0
     sampleProfiler(cur)
-    if memScanElapsed >= MEM_SCAN_INTERVAL then
-        memScanElapsed = 0
-        Stats.RefreshAddonBreakdown()
+    if cpuScanElapsed >= CPU_SCAN_INTERVAL then
+        cpuScanElapsed = 0
+        Stats.RefreshAddonCpu()
     end
 
     -- Gameplay context (zone, combat, group size)
     sampleContext(cur)
 
-    -- Feed passive packet-loss / instability estimator before updating history
-    local lossPct = 0
-    if ns.probe and ns.probe.EvaluateTick then
-        local pState = ns.probe.EvaluateTick(cur, stalledThisTick, spikedThisTick)
-        lossPct = pState and pState.lossPct or 0
-    end
+    -- Feed passive packet-loss / instability estimator and record history only after loading settles
+    if not inGrace then
+        local lossPct = 0
+        if ns.probe and ns.probe.EvaluateTick then
+            local pState = ns.probe.EvaluateTick(cur, stalledThisTick, spikedThisTick)
+            lossPct = pState and pState.lossPct or 0
+        end
 
-    -- Record into ring buffers for live sparklines
-    Stats.history.fps:Push(cur.fps)
-    Stats.history.worldPing:Push(cur.worldPing)
-    Stats.history.homePing:Push(cur.homePing)
-    Stats.history.frameMs:Push(cur.maxFrameMs > 0 and cur.maxFrameMs or cur.frameMs)
-    Stats.history.bwIn:Push(cur.bwIn)
-    Stats.history.bwOut:Push(cur.bwOut)
-    Stats.history.addonCpuMs:Push(cur.overallCpuMs or 0)
-    Stats.history.appCpuMs:Push(cur.appCpuMs or 0)
-    local memKB = cur.addonMemKB > 0 and cur.addonMemKB or cur.luaMemKB
-    Stats.history.memMB:Push(memKB / 1024)
-    Stats.history.lossPct:Push(lossPct)
+        if cur.fps > 0 then
+            Stats.history.fps:Push(cur.fps)
+        end
+        if cur.worldPing > 0 then
+            Stats.history.worldPing:Push(cur.worldPing)
+        end
+        if cur.homePing > 0 then
+            Stats.history.homePing:Push(cur.homePing)
+        end
+        local peakFrame = cur.maxFrameMs > 0 and cur.maxFrameMs or cur.frameMs
+        if peakFrame > 0 then
+            Stats.history.frameMs:Push(peakFrame)
+        end
+        Stats.history.bwIn:Push(cur.bwIn)
+        Stats.history.bwOut:Push(cur.bwOut)
+        Stats.history.addonCpuMs:Push(cur.overallCpuMs or 0)
+        Stats.history.appCpuMs:Push(cur.appCpuMs or 0)
+        local memKB = cur.luaMemKB > 0 and cur.luaMemKB or cur.addonMemKB
+        Stats.history.memMB:Push(memKB / 1024)
+        Stats.history.lossPct:Push(lossPct)
+    end
 
     ns.FireCallback("STATS_UPDATED", cur)
 end
@@ -563,15 +618,14 @@ tickerFrame:SetScript("OnUpdate", function(_, elapsed)
     local now = GetTime()
     local frameMs = elapsed * 1000
     Stats.current.frameMs = frameMs
-    if frameMs > windowMaxFrameMs then
-        windowMaxFrameMs = frameMs
-    end
-    if now >= ignoreFreezeUntil then
-        frameDeltaRing:Push(frameMs)
-    end
 
-    -- Freeze / stutter detection (suppressed briefly after loading screens)
+    -- Peak frame time, percentile ring, and freeze/stutter detection (suppressed during loading screens)
     if now >= ignoreFreezeUntil then
+        if frameMs > windowMaxFrameMs then
+            windowMaxFrameMs = frameMs
+        end
+        frameDeltaRing:Push(frameMs)
+
         local freezeMs = ns.db.freezeThresholdMs or 250
         local stutterMs = ns.db.stutterThresholdMs or 100
         if frameMs >= freezeMs then
@@ -584,7 +638,7 @@ tickerFrame:SetScript("OnUpdate", function(_, elapsed)
     end
 
     sampleElapsed = sampleElapsed + elapsed
-    memScanElapsed = memScanElapsed + elapsed
+    cpuScanElapsed = cpuScanElapsed + elapsed
 
     local interval = ns.db.sampleInterval or 1.0
     if sampleElapsed >= interval then
@@ -595,9 +649,16 @@ end)
 
 local function suppressFreezesForLoading()
     ignoreFreezeUntil = GetTime() + LOADING_GRACE_SECONDS
+    windowMaxFrameMs = 0
 end
 
-ns.RegisterWoWEvent("PLAYER_ENTERING_WORLD", suppressFreezesForLoading)
+ns.RegisterWoWEvent("PLAYER_ENTERING_WORLD", function()
+    suppressFreezesForLoading()
+    if not Stats.environment.realm then
+        Stats.CaptureEnvironment()
+    end
+end)
+ns.RegisterWoWEvent("LOADING_SCREEN_ENABLED", suppressFreezesForLoading)
 ns.RegisterWoWEvent("LOADING_SCREEN_DISABLED", suppressFreezesForLoading)
 
 ns.RegisterCallback("PLAYER_READY", function()

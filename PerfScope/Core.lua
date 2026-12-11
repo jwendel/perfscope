@@ -145,8 +145,11 @@ local eventHandlers = {}
 
 function ns.RegisterWoWEvent(eventName, fn)
     if not eventHandlers[eventName] then
+        local ok = pcall(eventFrame.RegisterEvent, eventFrame, eventName)
+        if not ok then
+            return
+        end
         eventHandlers[eventName] = {}
-        eventFrame:RegisterEvent(eventName)
     end
     table.insert(eventHandlers[eventName], fn)
 end
