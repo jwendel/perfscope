@@ -1,11 +1,16 @@
 package-as: PerfScope
 
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
+
 move-folders:
   PerfScope/PerfScope: PerfScope
 
 ignore:
   - assets
   - AGENTS.md
+  - CHANGELOG.md
   - README.md
   - scripts
   - .gitignore

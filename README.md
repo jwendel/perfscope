@@ -21,7 +21,7 @@ Inspired by [NetStats](https://www.curseforge.com/wow/addons/netstats), expanded
 | **UI Lua Memory & GC Churn** | `collectgarbage("count")`, on-demand `UpdateAddOnMemoryUsage()` | Live UI Lua heap, allocation churn rate (`+KB/s`), GC sweep counter, Top 10 memory addons (on-demand), optional scaled UI Lua Memory graph |
 | **Addon & App CPU + Spikes** | `C_AddOnProfiler` (dynamic `Enum.AddOnProfilerMetric`) | Captures every available metric for overall addons, game app, PerfScope, and Top 10 CPU addons sortable by Recent / Session / Peak / `>10ms` spikes + dual-layer scaled CPU graph |
 | **Environment & Context** | `GetBuildInfo()`, `GetPhysicalScreenSize()`, `C_VideoOptions`, `GetCVar`, `GetInstanceInfo()`, `C_Map` | Captures `gxApi`, GPU adapter, resolution, `disableServerNagle`, `useIPv6`, combat state, group size, and zone |
-| **Session Recording & API Audit** | `SavedVariables: PerfScopeDB` | Persists session summaries, 5s snapshots, anomaly events, final profiler tables, and a live client API audit |
+| **Session Recording & Replay** | `SavedVariables: PerfScopeDB` | Persists 2s time-series samples (including frame jitter, GC churn, background-cap flags), timestamped incident events (freezes, stutters, ping spikes, stalls, GC sweeps, addon spikes), top stutter offenders, and interactive Session Replay graphs |
 
 ## Installation (WoW Forever)
 
@@ -33,11 +33,14 @@ Inspired by [NetStats](https://www.curseforge.com/wow/addons/netstats), expanded
 
 Use `/perfscope` (or `/ps`), click **PerfScope** in the minimap Addon Compartment, or open **ESC → Options → AddOns → PerfScope**:
 
-- `/perfscope dashboard | ui` — Open the 4-tab Analytics Dashboard (Overview, Top Addons, Sessions, Settings & API)
+- `/perfscope dashboard | ui` — Open the 4-tab Diagnostics Dashboard (Health & Synced Timelines, Top Addons, Session Replay, Settings & API)
+- `/perfscope health` — Print the 4-subsystem health scorecard and latest incident to chat
 - `/perfscope compact` — Toggle compact single-line strip mode
 - `/perfscope show | hide | toggle` — Show or hide the HUD
 - `/perfscope lock | unlock` — Lock or unlock window dragging
 - `/perfscope scale <0.6-2.0>` — Scale the HUD
+- `/perfscope poll <0.25-10>` — Set sampling interval in seconds (default `1.0`)
+- `/perfscope history <60-3600>` — Set Diagnostics live history sample count (default `300`)
 - `/perfscope hidegraph <graph>` / `/perfscope showgraph <graph>` — Toggle `fps`, `ping`, `loss`, `frametime`, `bandwidth`, `cpu`, `memory` (or click the pills directly on the HUD)
 - `/perfscope probe status | reset` — View passive network health stats or reset loss counters
 - `/perfscope debug on | off | status | clear` — Toggle optional internal microsecond phase profiling (`PerfScopeDB.debugStats`)

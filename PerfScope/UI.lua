@@ -33,9 +33,11 @@ Kit.SCALE_STEPS = {
     ping      = { 50, 100, 150, 200, 300, 500, 1000, 2000 },
     loss      = { 5, 10, 25, 50, 100 },
     frametime = { 20, 40, 60, 100, 250, 500, 1000 },
+    jitter    = { 2, 5, 10, 20, 50, 100 },
     bandwidth = { 10, 25, 50, 100, 250, 500, 1000 },
     cpu       = { 5, 10, 20, 40, 80, 160 },
     memory    = { 50, 100, 200, 300, 500, 750, 1000, 2000 },
+    gcRate    = { 100, 250, 500, 1000, 2500, 5000 },
 }
 
 function Kit.SetFontSize(fs, size, flags)
@@ -45,21 +47,34 @@ function Kit.SetFontSize(fs, size, flags)
     end
 end
 
+local FLAT_BACKDROP = {
+    bgFile = "Interface\\Buttons\\WHITE8X8",
+    edgeFile = "Interface\\Buttons\\WHITE8X8",
+    tile = false,
+    edgeSize = 1,
+    insets = { left = 1, right = 1, top = 1, bottom = 1 },
+}
+
 function Kit.ApplyFlatBackdrop(frame, bgColor, borderColor, alphaOverride)
     if not frame.SetBackdrop then
         return
     end
-    frame:SetBackdrop({
-        bgFile = "Interface\\Buttons\\WHITE8X8",
-        edgeFile = "Interface\\Buttons\\WHITE8X8",
-        tile = false,
-        edgeSize = 1,
-        insets = { left = 1, right = 1, top = 1, bottom = 1 },
-    })
+    if not frame._flatBackdropApplied then
+        frame:SetBackdrop(FLAT_BACKDROP)
+        frame._flatBackdropApplied = true
+    end
     local bg = bgColor or Kit.COLORS.bg
     local bd = borderColor or Kit.COLORS.border
-    frame:SetBackdropColor(bg[1], bg[2], bg[3], alphaOverride or bg[4] or 0.85)
-    frame:SetBackdropBorderColor(bd[1], bd[2], bd[3], bd[4] or 0.90)
+    local bgA = alphaOverride or bg[4] or 0.85
+    local bdA = bd[4] or 0.90
+    if frame._bgR ~= bg[1] or frame._bgG ~= bg[2] or frame._bgB ~= bg[3] or frame._bgA ~= bgA then
+        frame:SetBackdropColor(bg[1], bg[2], bg[3], bgA)
+        frame._bgR, frame._bgG, frame._bgB, frame._bgA = bg[1], bg[2], bg[3], bgA
+    end
+    if frame._bdR ~= bd[1] or frame._bdG ~= bd[2] or frame._bdB ~= bd[3] or frame._bdA ~= bdA then
+        frame:SetBackdropBorderColor(bd[1], bd[2], bd[3], bdA)
+        frame._bdR, frame._bdG, frame._bdB, frame._bdA = bd[1], bd[2], bd[3], bdA
+    end
 end
 
 function Kit.CreateButton(parent, width, height, label, onClick, tooltipText)
@@ -103,18 +118,104 @@ function Kit.CreateButton(parent, width, height, label, onClick, tooltipText)
     end
 
     function btn:SetActive(active, keepTextBright)
-        self.isActive = active and true or false
+        local nextActive = active and true or false
+        local keepBright = keepTextBright and true or false
+        if self._activeInit and self.isActive == nextActive and self._keepBright == keepBright then
+            return
+        end
+        self._activeInit = true
+        self.isActive = nextActive
+        self._keepBright = keepBright
         if self.isActive then
             Kit.ApplyFlatBackdrop(self, Kit.COLORS.btnActive, Kit.COLORS.accent)
             self.label:SetTextColor(1.0, 1.0, 1.0)
         else
             Kit.ApplyFlatBackdrop(self, Kit.COLORS.btnBg, Kit.COLORS.cardBorder)
-            local c = keepTextBright and Kit.COLORS.text or Kit.COLORS.muted
+            local c = keepBright and Kit.COLORS.text or Kit.COLORS.muted
             self.label:SetTextColor(c[1], c[2], c[3])
         end
     end
 
     return btn
+end
+
+function Kit.CreateSlider(parent, width, minVal, maxVal, step, onChanged)
+    local slider = CreateFrame("Slider", nil, parent)
+    slider:SetSize(width, 16)
+    slider:SetOrientation("HORIZONTAL")
+    slider:SetMinMaxValues(minVal, maxVal)
+    slider:SetValueStep(step or 0.01)
+    if slider.SetObeyStepOnDrag then
+        slider:SetObeyStepOnDrag(true)
+    end
+    slider:EnableMouse(true)
+    slider:EnableMouseWheel(true)
+
+    local trackBg = slider:CreateTexture(nil, "BACKGROUND")
+    trackBg:SetPoint("LEFT", slider, "LEFT", 0, 0)
+    trackBg:SetPoint("RIGHT", slider, "RIGHT", 0, 0)
+    trackBg:SetHeight(6)
+    trackBg:SetColorTexture(Kit.COLORS.plotBorder[1], Kit.COLORS.plotBorder[2], Kit.COLORS.plotBorder[3], 0.90)
+
+    local trackInner = slider:CreateTexture(nil, "BORDER")
+    trackInner:SetPoint("TOPLEFT", trackBg, "TOPLEFT", 1, -1)
+    trackInner:SetPoint("BOTTOMRIGHT", trackBg, "BOTTOMRIGHT", -1, 1)
+    trackInner:SetColorTexture(Kit.COLORS.plotBg[1], Kit.COLORS.plotBg[2], Kit.COLORS.plotBg[3], 0.96)
+
+    local fill = slider:CreateTexture(nil, "ARTWORK")
+    fill:SetPoint("LEFT", trackInner, "LEFT", 0, 0)
+    fill:SetHeight(4)
+    fill:SetWidth(1)
+    fill:SetColorTexture(Kit.COLORS.accent[1], Kit.COLORS.accent[2], Kit.COLORS.accent[3], 0.85)
+    slider.fill = fill
+
+    local thumb = slider:CreateTexture(nil, "OVERLAY")
+    thumb:SetSize(10, 14)
+    thumb:SetColorTexture(0.92, 0.96, 1.0, 0.98)
+    slider:SetThumbTexture(thumb)
+    slider.thumb = thumb
+
+    local function updateFill(self, val)
+        local lo, hi = self:GetMinMaxValues()
+        local span = hi - lo
+        local pct = span > 0 and math.max(0, math.min(1, (val - lo) / span)) or 0
+        local innerW = math.max(1, (self:GetWidth() or width) - 2)
+        self.fill:SetWidth(math.max(1, math.floor(pct * innerW + 0.5)))
+    end
+
+    function slider:SetSliderValue(val)
+        self._programmatic = true
+        self:SetValue(val)
+        updateFill(self, val)
+        self._programmatic = false
+    end
+
+    slider:SetScript("OnValueChanged", function(self, value)
+        updateFill(self, value)
+        if self._programmatic then
+            return
+        end
+        if onChanged then
+            onChanged(value)
+        end
+    end)
+
+    slider:SetScript("OnMouseWheel", function(self, delta)
+        local cur = self:GetValue()
+        local lo, hi = self:GetMinMaxValues()
+        local wheelStep = math.max(step or 0.01, 0.05)
+        local nextVal = math.max(lo, math.min(hi, cur + delta * wheelStep))
+        self:SetValue(nextVal)
+    end)
+
+    slider:SetScript("OnEnter", function(self)
+        self.thumb:SetColorTexture(Kit.COLORS.accent[1], Kit.COLORS.accent[2], Kit.COLORS.accent[3], 1.0)
+    end)
+    slider:SetScript("OnLeave", function(self)
+        self.thumb:SetColorTexture(0.92, 0.96, 1.0, 0.98)
+    end)
+
+    return slider
 end
 
 function Kit.SnapCeiling(maxObserved, steps)
@@ -192,14 +293,160 @@ function Kit.LossColor(pct)
     else return BAD_R, BAD_G, BAD_B end
 end
 
--- High-resolution 60-sample continuous filled-area + bright top-cap sparkline chart.
-function Kit.CreateAreaChart(parent, totalW, plotH, title, numCols, dualLayer)
-    local axisW = 30
+function Kit.JitterColor(ms)
+    if ms < 1.5 then return GOOD_R, GOOD_G, GOOD_B
+    elseif ms < 4.0 then return WARN_R, WARN_G, WARN_B
+    else return BAD_R, BAD_G, BAD_B end
+end
+
+function Kit.GcRateColor(kbs)
+    if kbs < 400 then return 0.45, 0.76, 0.98
+    elseif kbs < 1200 then return WARN_R, WARN_G, WARN_B
+    else return BAD_R, BAD_G, BAD_B end
+end
+
+function Kit.FormatEventFlags(flags)
+    if not flags or flags == 0 or not ns.stats or not ns.stats.HasEventFlag then
+        return nil
+    end
+    local tags = {}
+    if ns.stats.HasEventFlag(flags, ns.stats.EVENT_FREEZE) then table.insert(tags, "Freeze") end
+    if ns.stats.HasEventFlag(flags, ns.stats.EVENT_STUTTER) then table.insert(tags, "Stutter") end
+    if ns.stats.HasEventFlag(flags, ns.stats.EVENT_ADDON_SPIKE) then table.insert(tags, "Addon Spike") end
+    if ns.stats.HasEventFlag(flags, ns.stats.EVENT_PING_SPIKE) then table.insert(tags, "Ping Spike") end
+    if ns.stats.HasEventFlag(flags, ns.stats.EVENT_BW_STALL) then table.insert(tags, "BW Stall") end
+    if ns.stats.HasEventFlag(flags, ns.stats.EVENT_GC_SWEEP) then table.insert(tags, "GC Sweep") end
+    if #tags == 0 then
+        return nil
+    end
+    return table.concat(tags, ", ")
+end
+
+local function showSingleChartTooltip(chart, colIdx, plot)
+    if not chart._colHasData[colIdx] then
+        if GameTooltip:IsOwned(plot) then
+            GameTooltip:Hide()
+        end
+        return
+    end
+    local val = chart._colVals[colIdx] or 0
+    local bgVal = chart._colBgVals[colIdx]
+    local flags = chart._colFlags[colIdx] or 0
+    local timeLbl = chart._colTimeLabels[colIdx]
+    if not timeLbl then
+        local secsAgo = (chart.numCols - colIdx) * (chart._sampleStepSec or 1)
+        if secsAgo <= 0 then
+            timeLbl = "now"
+        elseif secsAgo >= 60 then
+            timeLbl = string.format("-%dm %02ds ago", math.floor(secsAgo / 60), math.floor(secsAgo % 60))
+        elseif secsAgo == math.floor(secsAgo) then
+            timeLbl = string.format("-%ds ago", secsAgo)
+        else
+            timeLbl = string.format("-%.1fs ago", secsAgo)
+        end
+    end
+
+    GameTooltip:SetOwner(plot, "ANCHOR_CURSOR")
+    GameTooltip:ClearLines()
+    if chart.customTooltipFn then
+        chart.customTooltipFn(chart, colIdx, timeLbl, val, bgVal, flags)
+    else
+        GameTooltip:AddDoubleLine(chart.titleText or "Metric", timeLbl, 0.30, 0.76, 0.98, 0.65, 0.72, 0.80)
+        local fmt = chart.valFmt or "%.1f"
+        local fgName = chart.fgLabel or "Value"
+        GameTooltip:AddDoubleLine(fgName, string.format(fmt, val), 0.78, 0.84, 0.90, 1, 1, 1)
+        if bgVal ~= nil and chart.bgLabel then
+            local bgFmt = chart.bgFmt or fmt
+            GameTooltip:AddDoubleLine(chart.bgLabel, string.format(bgFmt, bgVal), 0.56, 0.76, 0.96, 1, 1, 1)
+        end
+        local evStr = Kit.FormatEventFlags(flags)
+        if evStr then
+            GameTooltip:AddDoubleLine("Event", evStr, 1.0, 0.78, 0.22, 1.0, 0.45, 0.45)
+        end
+    end
+    GameTooltip:Show()
+end
+
+local function onPlotHoverUpdate(plot)
+    local chart = plot._chart
+    if not chart or not plot:IsMouseOver() then
+        return
+    end
+    local scale = plot:GetEffectiveScale() or 1
+    if scale <= 0 then scale = 1 end
+    local cx = GetCursorPosition() / scale
+    local left = plot:GetLeft() or 0
+    local innerW = math.max(1, (plot:GetWidth() or 1) - 2)
+    local rel = (cx - left - 1) / innerW
+    local colIdx = math.max(1, math.min(chart.numCols, math.floor(rel * chart.numCols) + 1))
+
+    if colIdx ~= chart._lastCursorCol or chart._needsHoverRefresh then
+        chart._lastCursorCol = colIdx
+        chart._needsHoverRefresh = false
+        if chart.syncGroup then
+            chart.syncGroup:Hover(colIdx, plot)
+        else
+            chart:SetHoverCol(colIdx)
+            showSingleChartTooltip(chart, colIdx, plot)
+        end
+    end
+end
+
+function Kit.CreateCrosshairGroup(onTooltipFn)
+    local group = {
+        charts = {},
+        activeCol = nil,
+        activePlot = nil,
+        onTooltipFn = onTooltipFn,
+    }
+    function group:Add(chart)
+        table.insert(self.charts, chart)
+        chart.syncGroup = self
+    end
+    function group:Hover(colIdx, plot)
+        self.activeCol = colIdx
+        self.activePlot = plot
+        for i = 1, #self.charts do
+            local c = self.charts[i]
+            if c:IsShown() then
+                c:SetHoverCol(colIdx)
+            end
+        end
+        if self.onTooltipFn and plot then
+            self.onTooltipFn(self, colIdx, plot)
+        end
+    end
+    function group:Clear()
+        self.activeCol = nil
+        local oldPlot = self.activePlot
+        self.activePlot = nil
+        for i = 1, #self.charts do
+            self.charts[i]:SetHoverCol(nil)
+            self.charts[i]._lastCursorCol = nil
+        end
+        if oldPlot and GameTooltip:IsOwned(oldPlot) then
+            GameTooltip:Hide()
+        end
+    end
+    return group
+end
+
+-- High-resolution continuous filled-area + bright top-cap sparkline chart with
+-- ChartJS-style hover crosshair, event markers, and optional synced scrubbing.
+function Kit.CreateAreaChart(parent, totalW, plotH, title, numCols, dualLayer, opts)
+    opts = opts or {}
+    local axisW = opts.axisW or 30
     local headerH = 14
     local cols = numCols or 60
 
     local container = CreateFrame("Frame", nil, parent)
     container:SetSize(totalW, headerH + plotH + 2)
+    container.titleText = title
+    container.valFmt = opts.valFmt
+    container.bgFmt = opts.bgFmt
+    container.fgLabel = opts.fgLabel
+    container.bgLabel = opts.bgLabel
+    container.customTooltipFn = opts.customTooltipFn
 
     local header = container:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     header:SetPoint("TOPLEFT", container, "TOPLEFT", 0, 0)
@@ -220,6 +467,8 @@ function Kit.CreateAreaChart(parent, totalW, plotH, title, numCols, dualLayer)
     local plot = CreateFrame("Frame", nil, container)
     plot:SetPoint("TOPLEFT", container, "TOPLEFT", axisW + 2, -headerH)
     plot:SetSize(plotW, plotH)
+    plot._chart = container
+    container.plot = plot
 
     local border = plot:CreateTexture(nil, "BACKGROUND")
     border:SetAllPoints(plot)
@@ -229,6 +478,7 @@ function Kit.CreateAreaChart(parent, totalW, plotH, title, numCols, dualLayer)
     bg:SetPoint("TOPLEFT", plot, "TOPLEFT", 1, -1)
     bg:SetPoint("BOTTOMRIGHT", plot, "BOTTOMRIGHT", -1, 1)
     bg:SetColorTexture(unpack(Kit.COLORS.plotBg))
+    container.plotBg = bg
 
     -- Horizontal reference grid lines at 25%, 50%, 75%
     local gridRatios = { 0.25, 0.50, 0.75 }
@@ -274,12 +524,24 @@ function Kit.CreateAreaChart(parent, totalW, plotH, title, numCols, dualLayer)
     container.caps = {}
     container.bgFills = dualLayer and {} or nil
     container.bgCaps = dualLayer and {} or nil
+    container.eventTicks = {}
+    container.colX = {}
+    container.colW = {}
+    container._colHasData = {}
+    container._colVals = {}
+    container._colBgVals = {}
+    container._colFlags = {}
+    container._colTimeLabels = {}
+    container._sampleStepSec = 1
 
     for i = 1, cols do
         local x0 = math.floor(((i - 1) * innerW) / cols)
         local x1 = math.floor((i * innerW) / cols)
         local xPos = 1 + x0
         local colW = math.max(1, x1 - x0)
+        container.colX[i] = xPos
+        container.colW[i] = colW
+
         if dualLayer then
             local bgFill = plot:CreateTexture(nil, "ARTWORK", nil, 0)
             bgFill:SetPoint("BOTTOMLEFT", plot, "BOTTOMLEFT", xPos, 1)
@@ -309,6 +571,86 @@ function Kit.CreateAreaChart(parent, totalW, plotH, title, numCols, dualLayer)
         cap:SetColorTexture(0.26, 0.88, 0.50, 0.98)
         cap:Hide()
         container.caps[i] = cap
+
+        local evTick = plot:CreateTexture(nil, "OVERLAY", nil, 2)
+        evTick:SetPoint("BOTTOMLEFT", plot, "BOTTOMLEFT", xPos, 1)
+        evTick:SetSize(colW, 3)
+        evTick:SetColorTexture(1.0, 0.30, 0.35, 0.95)
+        evTick:Hide()
+        container.eventTicks[i] = evTick
+    end
+
+    -- Hover crosshair & column highlight (0 CPU cost when mouse is outside plot)
+    local hoverHighlight = plot:CreateTexture(nil, "OVERLAY", nil, 3)
+    hoverHighlight:SetColorTexture(1.0, 1.0, 1.0, 0.14)
+    hoverHighlight:Hide()
+    container.hoverHighlight = hoverHighlight
+
+    local hoverLine = plot:CreateTexture(nil, "OVERLAY", nil, 4)
+    hoverLine:SetColorTexture(0.85, 0.95, 1.0, 0.78)
+    hoverLine:Hide()
+    container.hoverLine = hoverLine
+
+    function container:SetHoverCol(colIdx)
+        if colIdx and colIdx >= 1 and colIdx <= self.numCols and self._colHasData[colIdx] then
+            local x = self.colX[colIdx]
+            local w = self.colW[colIdx]
+            self.hoverHighlight:ClearAllPoints()
+            self.hoverHighlight:SetPoint("BOTTOMLEFT", self.plot, "BOTTOMLEFT", x, 1)
+            self.hoverHighlight:SetSize(w, self.plotH - 2)
+            self.hoverHighlight:Show()
+
+            self.hoverLine:ClearAllPoints()
+            self.hoverLine:SetPoint("BOTTOMLEFT", self.plot, "BOTTOMLEFT", x + math.floor(w / 2), 1)
+            self.hoverLine:SetSize(1, self.plotH - 2)
+            self.hoverLine:Show()
+            self._hoveredCol = colIdx
+        else
+            self.hoverHighlight:Hide()
+            self.hoverLine:Hide()
+            self._hoveredCol = nil
+        end
+    end
+
+    if opts.interactive ~= false then
+        plot:EnableMouse(true)
+        if opts.dragParent then
+            plot:RegisterForDrag("LeftButton")
+            plot:SetScript("OnDragStart", function()
+                local dp = opts.dragParent
+                if dp and dp:GetScript("OnDragStart") then
+                    dp:GetScript("OnDragStart")(dp)
+                end
+            end)
+            plot:SetScript("OnDragStop", function()
+                local dp = opts.dragParent
+                if dp and dp:GetScript("OnDragStop") then
+                    dp:GetScript("OnDragStop")(dp)
+                end
+            end)
+        end
+        plot:SetScript("OnEnter", function(self)
+            local c = self._chart
+            c._lastCursorCol = nil
+            c._needsHoverRefresh = true
+            self:SetScript("OnUpdate", onPlotHoverUpdate)
+            onPlotHoverUpdate(self)
+        end)
+        local function clearPlotHover(self)
+            self:SetScript("OnUpdate", nil)
+            local c = self._chart
+            c._lastCursorCol = nil
+            if c.syncGroup then
+                c.syncGroup:Clear()
+            else
+                c:SetHoverCol(nil)
+                if GameTooltip:IsOwned(self) then
+                    GameTooltip:Hide()
+                end
+            end
+        end
+        plot:SetScript("OnLeave", clearPlotHover)
+        plot:SetScript("OnHide", clearPlotHover)
     end
 
     return container
@@ -343,7 +685,38 @@ local function hideBarTexture(tex)
     return false
 end
 
-function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing, ctx)
+local function updateEventTick(tick, flags)
+    if not tick then
+        return
+    end
+    if flags and flags > 0 and ns.stats and ns.stats.HasEventFlag then
+        local r, g, b
+        if ns.stats.HasEventFlag(flags, ns.stats.EVENT_FREEZE) or ns.stats.HasEventFlag(flags, ns.stats.EVENT_BW_STALL) then
+            r, g, b = 1.0, 0.25, 0.32
+        elseif ns.stats.HasEventFlag(flags, ns.stats.EVENT_ADDON_SPIKE)
+            or ns.stats.HasEventFlag(flags, ns.stats.EVENT_PING_SPIKE)
+            or ns.stats.HasEventFlag(flags, ns.stats.EVENT_STUTTER) then
+            r, g, b = 1.0, 0.78, 0.22
+        else
+            r, g, b = 0.30, 0.85, 1.0
+        end
+        if tick._r ~= r or tick._g ~= g or tick._b ~= b then
+            tick:SetColorTexture(r, g, b, 0.95)
+            tick._r, tick._g, tick._b = r, g, b
+        end
+        if not tick._shown then
+            tick:Show()
+            tick._shown = true
+        end
+    else
+        if tick._shown then
+            tick:Hide()
+            tick._shown = false
+        end
+    end
+end
+
+function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing, ctx, eventRing)
     local dbg = ns.db and ns.db.debug
     local t0 = dbg and ns.DebugNowMs() or nil
 
@@ -386,17 +759,23 @@ function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing, ct
     local offset = cols - count
     local barsUpdated = 0
     local barsSkipped = 0
+    chart._sampleStepSec = (ns.db and ns.db.sampleInterval) or 1.0
 
     for i = 1, cols do
         local fill = chart.fills[i]
         local cap = chart.caps[i]
         local bgFill = chart.bgFills and chart.bgFills[i] or nil
         local bgCap = chart.bgCaps and chart.bgCaps[i] or nil
+        local evTick = chart.eventTicks and chart.eventTicks[i] or nil
         local idx = i - offset
 
         if idx >= 1 and idx <= count then
             local v = ring:Get(idx) or 0
             local r, g, b = colorFn(v)
+            chart._colHasData[i] = true
+            chart._colVals[i] = v
+            chart._colTimeLabels[i] = nil
+
             local colChanged
             if v > 0 then
                 local ratio = math.min(1, v / ceiling)
@@ -417,6 +796,7 @@ function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing, ct
 
             if bgFill and bgCap and bgRing and idx <= bgRing.count then
                 local bv = bgRing:Get(idx) or 0
+                chart._colBgVals[i] = bv
                 if bv > 0 then
                     local bRatio = math.min(1, bv / ceiling)
                     local bh = math.max(2, math.floor(bRatio * maxH + 0.5))
@@ -443,11 +823,30 @@ function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing, ct
                     if bc1 or bc2 then barsUpdated = barsUpdated + 1 else barsSkipped = barsSkipped + 1 end
                 end
             elseif bgFill and bgCap then
+                chart._colBgVals[i] = nil
                 local bc1 = hideBarTexture(bgFill)
                 local bc2 = hideBarTexture(bgCap)
                 if bc1 or bc2 then barsUpdated = barsUpdated + 1 else barsSkipped = barsSkipped + 1 end
+            else
+                chart._colBgVals[i] = nil
             end
+
+            local evFlag = 0
+            if eventRing and eventRing.count > 0 then
+                local evIdx = eventRing.count - (count - idx)
+                if evIdx >= 1 and evIdx <= eventRing.count then
+                    evFlag = eventRing:Get(evIdx) or 0
+                end
+            end
+            chart._colFlags[i] = evFlag
+            updateEventTick(evTick, evFlag)
         else
+            chart._colHasData[i] = false
+            chart._colVals[i] = nil
+            chart._colBgVals[i] = nil
+            chart._colFlags[i] = 0
+            chart._colTimeLabels[i] = nil
+            updateEventTick(evTick, 0)
             local c1 = hideBarTexture(fill)
             local c2 = hideBarTexture(cap)
             if c1 or c2 then barsUpdated = barsUpdated + 1 else barsSkipped = barsSkipped + 1 end
@@ -457,6 +856,154 @@ function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing, ct
                 if bc1 or bc2 then barsUpdated = barsUpdated + 1 else barsSkipped = barsSkipped + 1 end
             end
         end
+    end
+
+    if chart._hoveredCol then
+        chart._needsHoverRefresh = true
+    end
+
+    if dbg then
+        ns.DebugCountBars(barsUpdated, barsSkipped)
+        ns.DebugRecord("updateAreaChart", ns.DebugNowMs() - t0)
+    end
+end
+
+-- Flat-array variant for multi-minute bucketed timelines and saved Session Replay graphs.
+function Kit.UpdateAreaChartFromArrays(chart, vals, count, steps, colorFn, summaryFmt, bgVals, evFlags, timeLabels, ctx, stepSec)
+    local dbg = ns.db and ns.db.debug
+    local t0 = dbg and ns.DebugNowMs() or nil
+
+    local cols = chart.numCols
+    count = math.min(count or 0, cols)
+    local fgMax = 0
+    local bgMax = 0
+    local observedMin = nil
+    local latest = 0
+
+    for i = 1, count do
+        local v = vals[i] or 0
+        if v > fgMax then fgMax = v end
+        if (not chart.ignoreZeroMin or v > 0) and (observedMin == nil or v < observedMin) then
+            observedMin = v
+        end
+        if i == count then latest = v end
+    end
+    if bgVals then
+        for i = 1, count do
+            local bv = bgVals[i] or 0
+            if bv > bgMax then bgMax = bv end
+        end
+    end
+
+    local observedMax = math.max(fgMax, bgMax)
+    local ceiling = Kit.SnapCeiling(observedMax, steps)
+    if chart._lastCeiling ~= ceiling then
+        chart._lastCeiling = ceiling
+        chart.maxLbl:SetText(Kit.FormatAxisTick(ceiling))
+        chart.midLbl:SetText(Kit.FormatAxisTick(ceiling / 2))
+    end
+
+    if count > 0 and summaryFmt then
+        chart.summary:SetText(summaryFmt(observedMin or 0, latest, fgMax, bgMax, ctx))
+    else
+        chart.summary:SetText("--")
+    end
+
+    local maxH = chart.plotH - 2
+    local offset = cols - count
+    local barsUpdated = 0
+    local barsSkipped = 0
+    chart._sampleStepSec = stepSec or 1
+
+    for i = 1, cols do
+        local fill = chart.fills[i]
+        local cap = chart.caps[i]
+        local bgFill = chart.bgFills and chart.bgFills[i] or nil
+        local bgCap = chart.bgCaps and chart.bgCaps[i] or nil
+        local evTick = chart.eventTicks and chart.eventTicks[i] or nil
+        local idx = i - offset
+
+        if idx >= 1 and idx <= count then
+            local v = vals[idx] or 0
+            local r, g, b = colorFn(v)
+            chart._colHasData[i] = true
+            chart._colVals[i] = v
+            chart._colTimeLabels[i] = timeLabels and timeLabels[idx] or nil
+
+            local colChanged
+            if v > 0 then
+                local ratio = math.min(1, v / ceiling)
+                local h = math.max(2, math.floor(ratio * maxH + 0.5))
+                local c1 = updateBarTexture(fill, h, r, g, b, 0.30)
+                local c2 = updateBarTexture(cap, h < 2 and h or 2, r, g, b, 0.98)
+                colChanged = c1 or c2
+            else
+                local c1 = updateBarTexture(fill, 1, r, g, b, 0.20)
+                local c2 = updateBarTexture(cap, 1, r, g, b, 0.70)
+                colChanged = c1 or c2
+            end
+            if colChanged then barsUpdated = barsUpdated + 1 else barsSkipped = barsSkipped + 1 end
+
+            if bgFill and bgCap and bgVals then
+                local bv = bgVals[idx] or 0
+                chart._colBgVals[i] = bv
+                if bv > 0 then
+                    local bRatio = math.min(1, bv / ceiling)
+                    local bh = math.max(2, math.floor(bRatio * maxH + 0.5))
+                    local bc = false
+                    if bgFill._h ~= bh then
+                        bgFill:SetHeight(bh)
+                        bgFill._h = bh
+                        bc = true
+                    end
+                    if not bgFill._shown then
+                        bgFill:Show()
+                        bgFill._shown = true
+                        bc = true
+                    end
+                    if not bgCap._shown then
+                        bgCap:Show()
+                        bgCap._shown = true
+                        bc = true
+                    end
+                    if bc then barsUpdated = barsUpdated + 1 else barsSkipped = barsSkipped + 1 end
+                else
+                    local bc1 = hideBarTexture(bgFill)
+                    local bc2 = hideBarTexture(bgCap)
+                    if bc1 or bc2 then barsUpdated = barsUpdated + 1 else barsSkipped = barsSkipped + 1 end
+                end
+            else
+                chart._colBgVals[i] = nil
+                if bgFill and bgCap then
+                    local bc1 = hideBarTexture(bgFill)
+                    local bc2 = hideBarTexture(bgCap)
+                    if bc1 or bc2 then barsUpdated = barsUpdated + 1 else barsSkipped = barsSkipped + 1 end
+                end
+            end
+
+            local evFlag = evFlags and (evFlags[idx] or 0) or 0
+            chart._colFlags[i] = evFlag
+            updateEventTick(evTick, evFlag)
+        else
+            chart._colHasData[i] = false
+            chart._colVals[i] = nil
+            chart._colBgVals[i] = nil
+            chart._colFlags[i] = 0
+            chart._colTimeLabels[i] = nil
+            updateEventTick(evTick, 0)
+            local c1 = hideBarTexture(fill)
+            local c2 = hideBarTexture(cap)
+            if c1 or c2 then barsUpdated = barsUpdated + 1 else barsSkipped = barsSkipped + 1 end
+            if bgFill and bgCap then
+                local bc1 = hideBarTexture(bgFill)
+                local bc2 = hideBarTexture(bgCap)
+                if bc1 or bc2 then barsUpdated = barsUpdated + 1 else barsSkipped = barsSkipped + 1 end
+            end
+        end
+    end
+
+    if chart._hoveredCol then
+        chart._needsHoverRefresh = true
     end
 
     if dbg then
@@ -470,7 +1017,7 @@ end
 -- ============================================================================
 
 local HUD_WIDTH = 300
-local COMPACT_WIDTH = 282
+local COMPACT_WIDTH = 296
 local COMPACT_HEIGHT = 26
 local PAD = 8
 local HEADER_H = 24
@@ -482,22 +1029,21 @@ local mainFrame = nil
 local fullBody = nil
 local compactBar = nil
 local headerBar = nil
-local recBtn, recDot, recText = nil, nil, nil
 local compactBtn, dashBtn, lockBtn, closeBtn = nil, nil, nil, nil
-local cRecBtn, cRecDot, cText, cExpandBtn, cDashBtn = nil, nil, nil, nil, nil
+local cText, cExpandBtn, cDashBtn = nil, nil, nil
 local cards = {}
 local ribbonLeft, ribbonRight = nil, nil
 local graphPills = {}
 local charts = {}
 
 local GRAPH_ORDER = {
-    { key = "fps",       pill = "FPS",   title = "FPS (60s)",           dual = false },
-    { key = "ping",      pill = "Ping",  title = "World Ping (ms)",     dual = false },
-    { key = "loss",      pill = "Loss",  title = "Net Loss (%)",        dual = false },
-    { key = "frametime", pill = "Frame", title = "Frame Time Peak (ms)",dual = false },
-    { key = "bandwidth", pill = "BW",    title = "Bandwidth In (KB/s)", dual = false },
-    { key = "cpu",       pill = "CPU",   title = "CPU Addons / App (ms)", dual = true },
-    { key = "memory",    pill = "Mem",   title = "UI Lua Memory (MB)",  dual = false },
+    { key = "fps",       pill = "FPS",   title = "FPS (60s)",             dual = false, fgLabel = "FPS",        valFmt = "%.1f fps" },
+    { key = "ping",      pill = "Ping",  title = "World Ping (ms)",       dual = false, fgLabel = "World Ping", valFmt = "%.0f ms" },
+    { key = "loss",      pill = "Loss",  title = "Net Loss (%)",          dual = false, fgLabel = "Est. Loss",  valFmt = "%.1f%%" },
+    { key = "frametime", pill = "Frame", title = "Frame Time Peak (ms)",  dual = false, fgLabel = "Peak Frame", valFmt = "%.1f ms" },
+    { key = "bandwidth", pill = "BW",    title = "Bandwidth In (KB/s)",   dual = false, fgLabel = "BW In",      valFmt = "%.2f KB/s" },
+    { key = "cpu",       pill = "CPU",   title = "CPU Addons / App (ms)", dual = true,  fgLabel = "Addons CPU", valFmt = "%.3f ms", bgLabel = "App CPU", bgFmt = "%.2f ms" },
+    { key = "memory",    pill = "Mem",   title = "UI Lua Memory (MB)",    dual = false, fgLabel = "Lua Heap",   valFmt = "%.1f MB" },
 }
 
 local function createKpiCard(parent, width, title)
@@ -600,6 +1146,8 @@ local function anchorTooltipToHud(anchorFrame)
     end
 end
 
+local lastTooltipCpuAt = 0
+
 local function populateTooltip(anchorFrame, refreshCpu)
     if not ns.stats then
         return
@@ -608,7 +1156,11 @@ local function populateTooltip(anchorFrame, refreshCpu)
     local t0 = dbg and ns.DebugNowMs() or nil
 
     if refreshCpu then
-        ns.stats.RefreshAddonCpu()
+        local now = GetTime()
+        if (now - lastTooltipCpuAt) >= 3.0 then
+            lastTooltipCpuAt = now
+            ns.stats.RefreshAddonCpu()
+        end
     end
 
     local cur = ns.stats.current
@@ -722,7 +1274,39 @@ function UI.ApplyLayout()
     end
 
     mainFrame:SetScale(ns.db.scale or 1.0)
-    Kit.ApplyFlatBackdrop(mainFrame, Kit.COLORS.bg, Kit.COLORS.border, ns.db.bgAlpha or 0.84)
+    local alpha = ns.db.bgAlpha
+    if alpha == nil then alpha = 0.84 end
+    Kit.ApplyFlatBackdrop(mainFrame, Kit.COLORS.bg, Kit.COLORS.border, alpha)
+
+    if headerBar and headerBar.bg then
+        local hdrA = alpha > 0 and math.min(0.96, alpha + 0.10) or 0
+        headerBar.bg:SetColorTexture(Kit.COLORS.header[1], Kit.COLORS.header[2], Kit.COLORS.header[3], hdrA)
+    end
+    for _, card in pairs(cards) do
+        Kit.ApplyFlatBackdrop(card, Kit.COLORS.card, Kit.COLORS.cardBorder, alpha)
+    end
+    if fullBody and fullBody.ribbon then
+        Kit.ApplyFlatBackdrop(fullBody.ribbon, Kit.COLORS.plotBg, Kit.COLORS.cardBorder, alpha)
+    end
+    local plotA = alpha > 0 and math.min(0.96, alpha + 0.10) or 0
+    for _, chart in pairs(charts) do
+        if chart.plotBg then
+            chart.plotBg:SetColorTexture(Kit.COLORS.plotBg[1], Kit.COLORS.plotBg[2], Kit.COLORS.plotBg[3], plotA)
+        end
+    end
+    if charts.fps and charts.fps.header then
+        local spanSec = math.max(1, math.floor(60 * (ns.db.sampleInterval or 1.0) + 0.5))
+        local spanLbl
+        if spanSec >= 60 then
+            local m = math.floor(spanSec / 60)
+            local s = spanSec % 60
+            spanLbl = s == 0 and string.format("%dm", m) or string.format("%dm%ds", m, s)
+        else
+            spanLbl = string.format("%ds", spanSec)
+        end
+        charts.fps.header:SetText("FPS (" .. spanLbl .. ")")
+        charts.fps.titleText = "FPS (" .. spanLbl .. ")"
+    end
 
     lockBtn.label:SetText(ns.db.locked and "L" or "U")
     lockBtn:SetActive(ns.db.locked, true)
@@ -836,19 +1420,6 @@ function UI.Refresh(cur)
     local t0 = dbg and ns.DebugNowMs() or nil
     local memBefore = dbg and collectgarbage("count") or nil
 
-    local isRec = ns.recorder and ns.recorder.IsRecording()
-    if isRec then
-        recDot:SetColorTexture(1.0, 0.30, 0.32, 1.0)
-        recText:SetText("REC")
-        recText:SetTextColor(1.0, 0.42, 0.44)
-        cRecDot:SetColorTexture(1.0, 0.30, 0.32, 1.0)
-    else
-        recDot:SetColorTexture(0.45, 0.52, 0.62, 0.90)
-        recText:SetText("IDLE")
-        recText:SetTextColor(0.56, 0.62, 0.70)
-        cRecDot:SetColorTexture(0.45, 0.52, 0.62, 0.90)
-    end
-
     local probe = ns.probe and ns.probe.GetState() or nil
     local lossPct = probe and probe.lossPct or 0
     local health = probe and probe.health or "Good"
@@ -933,7 +1504,11 @@ function UI.Refresh(cur)
             cards.cpu.mainVal:SetText(string.format("%.2f ms", cur.overallCpuMs))
             cards.cpu.mainVal:SetTextColor(r, g, b)
             cards.cpu.topRight:SetText(Kit.FormatMemory(memKB))
-            cards.cpu.subVal:SetText(cur.appCpuMs and string.format("App %.1fms", cur.appCpuMs) or "")
+            if cur.appCpuMs then
+                cards.cpu.subVal:SetText(cur.appCpuMs >= 100 and string.format("App %.0fms", cur.appCpuMs) or string.format("App %.1fms", cur.appCpuMs))
+            else
+                cards.cpu.subVal:SetText("")
+            end
         else
             cards.cpu.accent:SetColorTexture(unpack(Kit.COLORS.accent))
             cards.cpu.mainVal:SetText(Kit.FormatMemory(memKB))
@@ -951,26 +1526,27 @@ function UI.Refresh(cur)
     ribbonRight:SetText(string.format("%sFrz %d|r  %sStut %d|r  %sSpk %d|r", frzCol, cur.freezeCount, stutCol, cur.stutterCount, spkCol, cur.pingSpikeCount))
 
     -- 60-second area+cap charts (hoisted formatters, zero per-tick closures)
+    local evRing = ns.stats.history.eventFlags
     if charts.fps:IsShown() then
-        Kit.UpdateAreaChart(charts.fps, ns.stats.history.fps, Kit.SCALE_STEPS.fps, Kit.FpsColor, fmtHudFps)
+        Kit.UpdateAreaChart(charts.fps, ns.stats.history.fps, Kit.SCALE_STEPS.fps, Kit.FpsColor, fmtHudFps, nil, nil, evRing)
     end
     if charts.ping:IsShown() then
-        Kit.UpdateAreaChart(charts.ping, ns.stats.history.worldPing, Kit.SCALE_STEPS.ping, Kit.PingColor, fmtHudPing)
+        Kit.UpdateAreaChart(charts.ping, ns.stats.history.worldPing, Kit.SCALE_STEPS.ping, Kit.PingColor, fmtHudPing, nil, nil, evRing)
     end
     if charts.loss:IsShown() then
-        Kit.UpdateAreaChart(charts.loss, ns.stats.history.lossPct, Kit.SCALE_STEPS.loss, Kit.LossColor, fmtHudLoss, nil, health)
+        Kit.UpdateAreaChart(charts.loss, ns.stats.history.lossPct, Kit.SCALE_STEPS.loss, Kit.LossColor, fmtHudLoss, nil, health, evRing)
     end
     if charts.frametime:IsShown() then
-        Kit.UpdateAreaChart(charts.frametime, ns.stats.history.frameMs, Kit.SCALE_STEPS.frametime, Kit.FrameTimeColor, fmtHudFrame, nil, cur.frameJitterMs)
+        Kit.UpdateAreaChart(charts.frametime, ns.stats.history.frameMs, Kit.SCALE_STEPS.frametime, Kit.FrameTimeColor, fmtHudFrame, nil, cur.frameJitterMs, evRing)
     end
     if charts.bandwidth:IsShown() then
-        Kit.UpdateAreaChart(charts.bandwidth, ns.stats.history.bwIn, Kit.SCALE_STEPS.bandwidth, Kit.BwColor, fmtHudBw)
+        Kit.UpdateAreaChart(charts.bandwidth, ns.stats.history.bwIn, Kit.SCALE_STEPS.bandwidth, Kit.BwColor, fmtHudBw, nil, nil, evRing)
     end
     if charts.cpu:IsShown() then
-        Kit.UpdateAreaChart(charts.cpu, ns.stats.history.addonCpuMs, Kit.SCALE_STEPS.cpu, Kit.CpuColor, fmtHudCpu, ns.stats.history.appCpuMs, cur.appCpuMs)
+        Kit.UpdateAreaChart(charts.cpu, ns.stats.history.addonCpuMs, Kit.SCALE_STEPS.cpu, Kit.CpuColor, fmtHudCpu, ns.stats.history.appCpuMs, cur.appCpuMs, evRing)
     end
     if charts.memory:IsShown() then
-        Kit.UpdateAreaChart(charts.memory, ns.stats.history.memMB, Kit.SCALE_STEPS.memory, Kit.MemColor, fmtHudMem, nil, cur.gcRateKBs)
+        Kit.UpdateAreaChart(charts.memory, ns.stats.history.memMB, Kit.SCALE_STEPS.memory, Kit.MemColor, fmtHudMem, nil, cur.gcRateKBs, evRing)
     end
 
     if dbg then
@@ -1070,6 +1646,7 @@ local function buildUI()
     local hBg = headerBar:CreateTexture(nil, "BACKGROUND")
     hBg:SetAllPoints(headerBar)
     hBg:SetColorTexture(unpack(Kit.COLORS.header))
+    headerBar.bg = hBg
 
     local hLine = headerBar:CreateTexture(nil, "ARTWORK")
     hLine:SetPoint("BOTTOMLEFT", headerBar, "BOTTOMLEFT", 0, 0)
@@ -1087,35 +1664,6 @@ local function buildUI()
     title:SetTextColor(Kit.COLORS.text[1], Kit.COLORS.text[2], Kit.COLORS.text[3])
     Kit.SetFontSize(title, 11, "")
     title:SetText("PerfScope")
-
-    -- Clickable REC toggle pill
-    recBtn = CreateFrame("Button", nil, headerBar)
-    recBtn:SetPoint("LEFT", title, "RIGHT", 8, 0)
-    recBtn:SetSize(44, 16)
-    recDot = recBtn:CreateTexture(nil, "OVERLAY")
-    recDot:SetSize(6, 6)
-    recDot:SetPoint("LEFT", recBtn, "LEFT", 2, 0)
-    recText = recBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    recText:SetPoint("LEFT", recDot, "RIGHT", 4, 0)
-    Kit.SetFontSize(recText, 9, "")
-    recText:SetText("REC")
-    recBtn:SetScript("OnClick", function()
-        if ns.recorder.IsRecording() then
-            ns.recorder.StopSession()
-            ns.Print("Recording paused.")
-        else
-            ns.recorder.StartSession()
-            ns.Print("Started a new recording session.")
-        end
-        UI.Refresh(ns.stats.current)
-        if ns.dashboard and ns.dashboard.Refresh then ns.dashboard.Refresh() end
-    end)
-    recBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText(ns.recorder.IsRecording() and "Recording active (click to stop)" or "Recording idle (click to start)", 0.9, 0.95, 1)
-        GameTooltip:Show()
-    end)
-    recBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
     -- Header action buttons (right to left)
     closeBtn = Kit.CreateButton(headerBar, 18, 16, "X", function()
@@ -1154,32 +1702,14 @@ local function buildUI()
     compactBar:SetAllPoints(mainFrame)
     compactBar:Hide()
 
-    cRecBtn = CreateFrame("Button", nil, compactBar)
-    cRecBtn:SetPoint("LEFT", compactBar, "LEFT", 6, 0)
-    cRecBtn:SetSize(14, 16)
-    cRecDot = cRecBtn:CreateTexture(nil, "OVERLAY")
-    cRecDot:SetSize(6, 6)
-    cRecDot:SetPoint("CENTER", cRecBtn, "CENTER", 0, 0)
-    cRecBtn:SetScript("OnClick", function()
-        if ns.recorder.IsRecording() then
-            ns.recorder.StopSession()
-            ns.Print("Recording paused.")
-        else
-            ns.recorder.StartSession()
-            ns.Print("Started a new recording session.")
-        end
-        UI.Refresh(ns.stats.current)
-        if ns.dashboard and ns.dashboard.Refresh then ns.dashboard.Refresh() end
-    end)
-    cRecBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:SetText(ns.recorder.IsRecording() and "Recording active (click to stop)" or "Recording idle (click to start)", 0.9, 0.95, 1)
-        GameTooltip:Show()
-    end)
-    cRecBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    local cBrandIcon = compactBar:CreateTexture(nil, "ARTWORK")
+    cBrandIcon:SetPoint("LEFT", compactBar, "LEFT", 5, 0)
+    cBrandIcon:SetSize(16, 16)
+    cBrandIcon:SetTexture(ns.iconPath)
 
     cText = compactBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    cText:SetPoint("LEFT", cRecBtn, "RIGHT", 3, 0)
+    cText:SetPoint("LEFT", cBrandIcon, "RIGHT", 5, 0)
+    cText:SetWordWrap(false)
     Kit.SetFontSize(cText, 10, "")
     cText:SetText("--")
 
@@ -1204,6 +1734,8 @@ local function buildUI()
         end
     end, "Open Analytics Dashboard")
     cDashBtn:SetPoint("RIGHT", cExpandBtn, "LEFT", -3, 0)
+    cText:SetPoint("RIGHT", cDashBtn, "LEFT", -6, 0)
+    cText:SetJustifyH("LEFT")
 
     -- Full mode body container
     fullBody = CreateFrame("Frame", nil, mainFrame)
@@ -1216,6 +1748,8 @@ local function buildUI()
     cards.ping = createKpiCard(fullBody, cardW, "PING WORLD")
     cards.net  = createKpiCard(fullBody, cardW, "NET LOSS")
     cards.cpu  = createKpiCard(fullBody, cardW, "CPU / LUA")
+    cards.cpu.mainVal:SetWidth(76)
+    cards.cpu.mainVal:SetWordWrap(false)
 
     -- Status ribbon
     local ribbon = CreateFrame("Frame", nil, fullBody, template)
@@ -1253,7 +1787,13 @@ local function buildUI()
         Kit.SetFontSize(pill.label, 8.5, "")
         graphPills[key] = pill
 
-        charts[key] = Kit.CreateAreaChart(fullBody, innerW, CHART_PLOT_H, spec.title, 60, spec.dual)
+        charts[key] = Kit.CreateAreaChart(fullBody, innerW, CHART_PLOT_H, spec.title, 60, spec.dual, {
+            dragParent = mainFrame,
+            fgLabel = spec.fgLabel,
+            valFmt = spec.valFmt,
+            bgLabel = spec.bgLabel,
+            bgFmt = spec.bgFmt,
+        })
     end
 
     mainFrame:SetScript("OnDragStart", function(self)
@@ -1313,8 +1853,10 @@ function PerfScope_OnAddonCompartmentEnter(_, menuButton)
     GameTooltip:Show()
 end
 
-function PerfScope_OnAddonCompartmentLeave()
-    GameTooltip:Hide()
+function PerfScope_OnAddonCompartmentLeave(_, menuButton)
+    if not menuButton or GameTooltip:IsOwned(menuButton) then
+        GameTooltip:Hide()
+    end
 end
 
 ns.RegisterCallback("ADDON_INITIALIZED", buildUI)

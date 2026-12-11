@@ -1,7 +1,7 @@
 local addonName, ns = ...
 
 ns.name = addonName
-ns.version = "0.1.0"
+ns.version = "0.2.0"
 ns.prefix = "PerfScope"
 ns.iconPath = "Interface\\AddOns\\PerfScope\\Media\\Icon"
 
@@ -15,7 +15,7 @@ end
 
 -- Default persistent configuration stored in PerfScopeDB.
 ns.DEFAULTS = {
-    schemaVersion = 4,
+    schemaVersion = 6,
     enabled = true,
     debug = false,
     locked = false,
@@ -24,6 +24,7 @@ ns.DEFAULTS = {
     scale = 1.0,
     bgAlpha = 0.84,
     sampleInterval = 1.0,      -- seconds between network/memory/graph samples
+    longHistorySize = 300,     -- samples kept for Dashboard Diagnostics timelines (300 @ 1s = 5m)
     freezeThresholdMs = 250,   -- frame delta >= this counts as a freeze
     stutterThresholdMs = 100,  -- frame delta >= this counts as a stutter
     pingSpikeDeltaMs = 80,     -- world ping jump >= this logs a spike
@@ -35,9 +36,9 @@ ns.DEFAULTS = {
     },
     recorder = {
         enabled = true,
-        snapshotInterval = 5.0,
+        snapshotInterval = 2.0,
         maxSessions = 20,
-        maxSamplesPerSession = 720,
+        maxSamplesPerSession = 900,
         maxEventsPerSession = 200,
     },
     metrics = {
@@ -190,6 +191,22 @@ local function migrateDB(db)
         if db.graphs.loss == nil then db.graphs.loss = false end
         if db.debug == nil then db.debug = false end
         db.schemaVersion = 4
+    end
+    if ver < 5 then
+        db.recorder = db.recorder or {}
+        if db.recorder.snapshotInterval == nil or db.recorder.snapshotInterval == 5.0 then
+            db.recorder.snapshotInterval = 2.0
+        end
+        if db.recorder.maxSamplesPerSession == nil or db.recorder.maxSamplesPerSession == 720 then
+            db.recorder.maxSamplesPerSession = 900
+        end
+        db.schemaVersion = 5
+    end
+    if ver < 6 then
+        if db.longHistorySize == nil then
+            db.longHistorySize = 300
+        end
+        db.schemaVersion = 6
     end
 end
 

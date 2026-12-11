@@ -1,15 +1,5 @@
 local addonName, ns = ...
 
-local VALID_METRICS = {
-    fps = true,
-    ping = true,
-    packetloss = true,
-    bandwidth = true,
-    freezes = true,
-    memory = true,
-    cpu = true,
-}
-
 local VALID_GRAPHS = {
     fps = true,
     ping = true,
@@ -22,11 +12,14 @@ local VALID_GRAPHS = {
 
 local function printHelp()
     ns.Print("v" .. ns.version .. " commands:")
-    ns.Print("  /perfscope dashboard | ui              - Open the 4-tab Analytics Dashboard")
+    ns.Print("  /perfscope dashboard | ui              - Open the 4-tab Diagnostics Dashboard")
+    ns.Print("  /perfscope health                      - Print 4-subsystem health verdict & recent incidents")
     ns.Print("  /perfscope compact                     - Toggle compact single-line strip mode")
     ns.Print("  /perfscope show | hide | toggle        - Show or hide the HUD window")
     ns.Print("  /perfscope lock | unlock               - Lock or unlock dragging")
     ns.Print("  /perfscope scale <0.6-2.0>             - Resize the HUD window")
+    ns.Print("  /perfscope poll <0.25-10>              - Set sampling interval in seconds (default 1.0)")
+    ns.Print("  /perfscope history <60-3600>           - Set Diagnostics live history sample count (default 300)")
     ns.Print("  /perfscope hidegraph <graph>           - Hide graph (fps, ping, loss, frametime, bandwidth, cpu, memory)")
     ns.Print("  /perfscope showgraph <graph>           - Show a graph")
     ns.Print("  /perfscope probe status | reset        - View or reset passive network loss/health stats")
@@ -111,6 +104,25 @@ local function printApiAudit()
     ns.Print("  Full audit saved to PerfScopeDB.apiAudit.")
 end
 
+local function printHealthReport()
+    if not (ns.stats and ns.stats.GetHealthReport) then
+        return
+    end
+    local r = ns.stats.GetHealthReport()
+    ns.Print("System Health Report:")
+    for _, key in ipairs({ "rendering", "network", "addons", "memory" }) do
+        local info = r[key]
+        if info then
+            ns.Print(string.format("  [%s] %s: %s — %s", info.badge, info.title, info.primary, info.secondary))
+        end
+    end
+    local inc = ns.stats.incidents or {}
+    if #inc > 0 then
+        local last = inc[#inc]
+        ns.Print(string.format("  Latest incident (+%ds): [%s] %s (%d total)", last.offsetSec or 0, tostring(last.kind), tostring(last.message), #inc))
+    end
+end
+
 local function printDebugStatus()
     local on = ns.db and ns.db.debug
     ns.Print("Debug timing: " .. (on and "ON" or "OFF"))
@@ -170,22 +182,15 @@ local function handleSlashCommand(msg)
         ns.ui.ApplyLayout()
         ns.Print("Window hidden.")
     elseif cmd == "hide" and arg ~= "" then
-        if VALID_METRICS[arg] then
-            ns.db.metrics[arg] = false
+        if VALID_GRAPHS[arg] then
+            ns.db.graphs[arg] = false
             ns.ui.ApplyLayout()
-            ns.Print("Hidden metric: " .. arg)
+            ns.Print("Hidden graph: " .. arg)
         else
-            ns.Print("Unknown metric '" .. arg .. "'. Valid: fps, ping, packetloss, bandwidth, freezes, memory, cpu")
+            ns.Print("Use /perfscope hide (to hide the HUD) or /perfscope hidegraph <fps|ping|loss|frametime|bandwidth|cpu|memory>.")
         end
     elseif cmd == "showmetric" then
-        if VALID_METRICS[arg] then
-            ns.db.metrics[arg] = true
-            ns.ui.ApplyLayout()
-            ns.ui.Refresh(ns.stats.current)
-            ns.Print("Showing metric: " .. arg)
-        else
-            ns.Print("Unknown metric '" .. arg .. "'. Valid: fps, ping, packetloss, bandwidth, freezes, memory, cpu")
-        end
+        ns.Print("HUD displays all 4 KPI cards. Toggle graphs with /perfscope showgraph or /perfscope hidegraph.")
     elseif cmd == "hidegraph" then
         if VALID_GRAPHS[arg] then
             ns.db.graphs[arg] = false
@@ -223,6 +228,26 @@ local function handleSlashCommand(msg)
             ns.Print(string.format("Scale set to %.2f.", num))
         else
             ns.Print("Usage: /perfscope scale <0.6 - 2.0>")
+        end
+    elseif cmd == "poll" then
+        local num = tonumber(arg)
+        if num and num >= 0.25 and num <= 10.0 then
+            ns.db.sampleInterval = num
+            ns.ui.ApplyLayout()
+            ns.ui.Refresh(ns.stats.current)
+            if ns.dashboard and ns.dashboard.Refresh then ns.dashboard.Refresh() end
+            ns.Print(string.format("Poll interval set to %.2fs.", num))
+        else
+            ns.Print("Usage: /perfscope poll <0.25 - 10.0> (seconds)")
+        end
+    elseif cmd == "history" then
+        local num = tonumber(arg)
+        if num and num >= 60 and num <= 3600 then
+            ns.stats.SetLongHistorySize(num)
+            if ns.dashboard and ns.dashboard.Refresh then ns.dashboard.Refresh() end
+            ns.Print(string.format("Live Diagnostics history set to %d samples.", math.floor(num)))
+        else
+            ns.Print("Usage: /perfscope history <60 - 3600> (samples)")
         end
     elseif cmd == "probe" then
         if arg == "reset" then
@@ -284,14 +309,16 @@ local function handleSlashCommand(msg)
         end
     elseif cmd == "stats" then
         printSnapshot()
+    elseif cmd == "health" then
+        printHealthReport()
     elseif cmd == "top" then
         printTopAddons()
     elseif cmd == "api" then
         printApiAudit()
     elseif cmd == "reset" then
-        ns.ResetConfig()
         ns.stats.ResetCounters()
         ns.probe.Reset()
+        ns.ResetConfig()
         ns.Print("Configuration and live counters reset.")
     else
         ns.Print("Unknown command '" .. cmd .. "'. Type /perfscope help.")

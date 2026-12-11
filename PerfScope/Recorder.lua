@@ -8,6 +8,7 @@ local Recorder = {}
 ns.recorder = Recorder
 
 local activeSession = nil
+local sessionBaselines = nil
 local lastSnapshotAt = 0
 
 local function getZoneInfo()
@@ -90,14 +91,18 @@ local function flushProfilerSnapshot()
         selfAddon = shallowCopy(cur.profilerSelf),
     }
     activeSession.topCpuAddons = cur.topCpuAddons
+    activeSession.topSpikeAddons = ns.stats.GetTopSpikeAddons and ns.stats.GetTopSpikeAddons(10) or nil
+    activeSession.topSessionCpuAddons = ns.stats.GetTopSessionCpuAddons and ns.stats.GetTopSessionCpuAddons(10) or nil
     activeSession.topMemAddons = cur.topMemAddons
 end
 
 local function finalizeSession(sess)
     if not sess then
-        return
+        return false, 0, 0
     end
-    local hasData = (sess.samples and #sess.samples > 0) or (sess.events and #sess.events > 0)
+    local sampleCount = sess.samples and #sess.samples or 0
+    local eventCount = sess.events and #sess.events or 0
+    local hasData = sampleCount > 0 or eventCount > 0
     if not hasData then
         local sessions = ns.db and ns.db.sessions
         if type(sessions) == "table" then
@@ -108,10 +113,12 @@ local function finalizeSession(sess)
                 end
             end
         end
-        return
+        return false, 0, 0
     end
     flushProfilerSnapshot()
     sess.endedAt = time()
+    local dur = math.max(0, (sess.endedAt or 0) - (sess.startedAt or 0))
+    return true, sampleCount, dur
 end
 
 function Recorder.StartSession()
@@ -147,10 +154,12 @@ function Recorder.StartSession()
             "bwIn", "bwOut", "lossPct",
             "addonCpuMs", "appCpuMs", "memMB",
             "inCombat", "groupSize",
+            "frameJitterMs", "gcRateKBs", "bgCapped",
         },
         summary = {
             sampleCount = 0,
             fpsMin = nil,
+            fgFpsMin = nil,
             fpsMax = nil,
             fpsSum = 0,
             fps1LowMin = nil,
@@ -173,6 +182,7 @@ function Recorder.StartSession()
             stutterCount = 0,
             pingSpikeCount = 0,
             bwStallTicks = 0,
+            addonSpikeCount = 0,
             lossMaxPct = 0,
             ipHome = nil,
             ipWorld = nil,
@@ -183,18 +193,29 @@ function Recorder.StartSession()
 
     table.insert(ns.db.sessions, activeSession)
     pruneOldSessions()
+    local cur = ns.stats and ns.stats.current or nil
+    sessionBaselines = {
+        freezeCount = cur and cur.freezeCount or 0,
+        stutterCount = cur and cur.stutterCount or 0,
+        pingSpikeCount = cur and cur.pingSpikeCount or 0,
+        bwStallTicks = cur and cur.bwStallTicks or 0,
+        addonSpikeCount = cur and cur.addonSpikeCount or 0,
+        gcSweepCount = cur and cur.gcSweepCount or 0,
+    }
     lastSnapshotAt = 0
     return activeSession
 end
 
 function Recorder.StopSession()
+    local saved, samples, dur = false, 0, 0
     if activeSession then
-        finalizeSession(activeSession)
+        saved, samples, dur = finalizeSession(activeSession)
         activeSession = nil
     end
     if ns.db and ns.db.recorder then
         ns.db.recorder.enabled = false
     end
+    return saved, samples, dur
 end
 
 function Recorder.ClearSessions()
@@ -241,6 +262,9 @@ local function onStatsUpdated(cur)
     s.sampleCount = s.sampleCount + 1
     s.fpsSum = s.fpsSum + cur.fps
     if s.fpsMin == nil or cur.fps < s.fpsMin then s.fpsMin = round1(cur.fps) end
+    if not cur.isBgCapped and cur.fps > 0 and (s.fgFpsMin == nil or cur.fps < s.fgFpsMin) then
+        s.fgFpsMin = round1(cur.fps)
+    end
     if s.fpsMax == nil or cur.fps > s.fpsMax then s.fpsMax = round1(cur.fps) end
     if cur.fps1Low > 0 and (s.fps1LowMin == nil or cur.fps1Low < s.fps1LowMin) then
         s.fps1LowMin = round1(cur.fps1Low)
@@ -264,12 +288,25 @@ local function onStatsUpdated(cur)
     if cur.bwIn > s.bwInMax then s.bwInMax = round1(cur.bwIn) end
     if cur.bwOut > s.bwOutMax then s.bwOutMax = round1(cur.bwOut) end
 
+    local function sessionDelta(field, curVal)
+        curVal = curVal or 0
+        if not sessionBaselines then
+            return curVal
+        end
+        local base = sessionBaselines[field] or 0
+        if curVal < base then
+            sessionBaselines[field] = 0
+            return curVal
+        end
+        return curVal - base
+    end
+
     local memKB = cur.luaMemKB > 0 and cur.luaMemKB or cur.addonMemKB
     if memKB > s.memMaxKB then s.memMaxKB = math.floor(memKB) end
     if cur.gcRateKBs and cur.gcRateKBs > (s.gcRateMaxKBs or 0) then
         s.gcRateMaxKBs = round1(cur.gcRateKBs)
     end
-    s.gcSweepCount = cur.gcSweepCount or 0
+    s.gcSweepCount = sessionDelta("gcSweepCount", cur.gcSweepCount)
     if cur.overallCpuMs and cur.overallCpuMs > s.addonCpuMaxMs then
         s.addonCpuMaxMs = round2(cur.overallCpuMs)
     end
@@ -277,12 +314,17 @@ local function onStatsUpdated(cur)
         s.appCpuMaxMs = round2(cur.appCpuMs)
     end
 
-    s.freezeCount = cur.freezeCount
-    s.stutterCount = cur.stutterCount
-    s.pingSpikeCount = cur.pingSpikeCount
-    s.bwStallTicks = cur.bwStallTicks
+    s.freezeCount = sessionDelta("freezeCount", cur.freezeCount)
+    s.stutterCount = sessionDelta("stutterCount", cur.stutterCount)
+    s.pingSpikeCount = sessionDelta("pingSpikeCount", cur.pingSpikeCount)
+    s.bwStallTicks = sessionDelta("bwStallTicks", cur.bwStallTicks)
+    s.addonSpikeCount = sessionDelta("addonSpikeCount", cur.addonSpikeCount)
     s.ipHome = cur.homeIpType
     s.ipWorld = cur.worldIpType
+
+    if ns.stats and ns.stats.GetTopSpikeAddons then
+        activeSession.topSpikeAddons = ns.stats.GetTopSpikeAddons(10)
+    end
 
     local lossPct = probeState and round1(probeState.lossPct) or 0
     if lossPct > s.lossMaxPct then
@@ -302,11 +344,14 @@ local function onStatsUpdated(cur)
             round1(cur.bwIn),
             round1(cur.bwOut),
             lossPct,
-            round2(cur.overallCpuMs),
-            round2(cur.appCpuMs),
+            round2(cur.overallCpuMs) or 0,
+            round2(cur.appCpuMs) or 0,
             round1(memKB / 1024),
             cur.inCombat and 1 or 0,
             cur.groupSize,
+            round2(cur.frameJitterMs or 0),
+            round1(cur.gcRateKBs or 0),
+            cur.isBgCapped and 1 or 0,
         })
     end
 
@@ -323,8 +368,24 @@ ns.RegisterCallback("FREEZE_DETECTED", function(frameMs)
     recordEvent("freeze", { ms = round1(frameMs), inCombat = ns.stats.current.inCombat and 1 or 0 })
 end)
 
+ns.RegisterCallback("STUTTER_DETECTED", function(frameMs)
+    recordEvent("stutter", { ms = round1(frameMs), inCombat = ns.stats.current.inCombat and 1 or 0 })
+end)
+
 ns.RegisterCallback("PING_SPIKE", function(newPing, oldPing)
     recordEvent("ping_spike", { worldPing = newPing, prevPing = oldPing })
+end)
+
+ns.RegisterCallback("BW_STALL", function(worldPing)
+    recordEvent("bw_stall", { worldPing = worldPing })
+end)
+
+ns.RegisterCallback("GC_SWEEP", function(dropMB, frameMs)
+    recordEvent("gc_sweep", { dropMB = round1(dropMB), frameMs = round1(frameMs) })
+end)
+
+ns.RegisterCallback("ADDON_SPIKE", function(addon, thresholdMs, count, peakMs)
+    recordEvent("addon_spike", { addon = addon, thresholdMs = thresholdMs, count = count, peakMs = round1(peakMs) })
 end)
 
 ns.RegisterWoWEvent("ZONE_CHANGED_NEW_AREA", function()
@@ -341,6 +402,22 @@ end)
 ns.RegisterCallback("PLAYER_READY", function()
     if ns.db and ns.db.recorder and ns.db.recorder.enabled then
         Recorder.StartSession()
+    end
+end)
+
+ns.RegisterCallback("CONFIG_RESET", function()
+    if ns.db and ns.db.recorder and ns.db.recorder.enabled and not activeSession then
+        Recorder.StartSession()
+    elseif activeSession and ns.stats and ns.stats.current then
+        local cur = ns.stats.current
+        sessionBaselines = {
+            freezeCount = cur.freezeCount or 0,
+            stutterCount = cur.stutterCount or 0,
+            pingSpikeCount = cur.pingSpikeCount or 0,
+            bwStallTicks = cur.bwStallTicks or 0,
+            addonSpikeCount = cur.addonSpikeCount or 0,
+            gcSweepCount = cur.gcSweepCount or 0,
+        }
     end
 end)
 
