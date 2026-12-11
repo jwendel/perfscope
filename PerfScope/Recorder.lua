@@ -48,10 +48,32 @@ local function pruneOldSessions()
     if type(sessions) ~= "table" then
         return
     end
-    local maxSessions = (ns.db.recorder and ns.db.recorder.maxSessions) or 20
+    local maxSessions = math.max(1, (ns.db.recorder and ns.db.recorder.maxSessions) or 20)
     while #sessions > maxSessions do
+        if sessions[1] == activeSession then
+            break
+        end
         table.remove(sessions, 1)
     end
+end
+
+Recorder.PruneSessions = pruneOldSessions
+
+local function accumulateCounter(summary, field, curVal)
+    curVal = curVal or 0
+    if not sessionBaselines then
+        sessionBaselines = {}
+    end
+    local prev = sessionBaselines[field]
+    if prev == nil then
+        sessionBaselines[field] = curVal
+        return
+    end
+    local delta = curVal >= prev and (curVal - prev) or curVal
+    if delta > 0 then
+        summary[field] = (summary[field] or 0) + delta
+    end
+    sessionBaselines[field] = curVal
 end
 
 local function recordEvent(kind, detail)
@@ -288,25 +310,12 @@ local function onStatsUpdated(cur)
     if cur.bwIn > s.bwInMax then s.bwInMax = round1(cur.bwIn) end
     if cur.bwOut > s.bwOutMax then s.bwOutMax = round1(cur.bwOut) end
 
-    local function sessionDelta(field, curVal)
-        curVal = curVal or 0
-        if not sessionBaselines then
-            return curVal
-        end
-        local base = sessionBaselines[field] or 0
-        if curVal < base then
-            sessionBaselines[field] = 0
-            return curVal
-        end
-        return curVal - base
-    end
-
     local memKB = cur.luaMemKB > 0 and cur.luaMemKB or cur.addonMemKB
     if memKB > s.memMaxKB then s.memMaxKB = math.floor(memKB) end
     if cur.gcRateKBs and cur.gcRateKBs > (s.gcRateMaxKBs or 0) then
         s.gcRateMaxKBs = round1(cur.gcRateKBs)
     end
-    s.gcSweepCount = sessionDelta("gcSweepCount", cur.gcSweepCount)
+    accumulateCounter(s, "gcSweepCount", cur.gcSweepCount)
     if cur.overallCpuMs and cur.overallCpuMs > s.addonCpuMaxMs then
         s.addonCpuMaxMs = round2(cur.overallCpuMs)
     end
@@ -314,16 +323,16 @@ local function onStatsUpdated(cur)
         s.appCpuMaxMs = round2(cur.appCpuMs)
     end
 
-    s.freezeCount = sessionDelta("freezeCount", cur.freezeCount)
-    s.stutterCount = sessionDelta("stutterCount", cur.stutterCount)
-    s.pingSpikeCount = sessionDelta("pingSpikeCount", cur.pingSpikeCount)
-    s.bwStallTicks = sessionDelta("bwStallTicks", cur.bwStallTicks)
-    s.addonSpikeCount = sessionDelta("addonSpikeCount", cur.addonSpikeCount)
+    accumulateCounter(s, "freezeCount", cur.freezeCount)
+    accumulateCounter(s, "stutterCount", cur.stutterCount)
+    accumulateCounter(s, "pingSpikeCount", cur.pingSpikeCount)
+    accumulateCounter(s, "bwStallTicks", cur.bwStallTicks)
+    accumulateCounter(s, "addonSpikeCount", cur.addonSpikeCount)
     s.ipHome = cur.homeIpType
     s.ipWorld = cur.worldIpType
 
-    if ns.stats and ns.stats.GetTopSpikeAddons then
-        activeSession.topSpikeAddons = ns.stats.GetTopSpikeAddons(10)
+    if cur.topSpikeAddons then
+        activeSession.topSpikeAddons = cur.topSpikeAddons
     end
 
     local lossPct = probeState and round1(probeState.lossPct) or 0

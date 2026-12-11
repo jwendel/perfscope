@@ -24,6 +24,7 @@ local diagRange = "near" -- near (60 ticks) | mid (120 ticks) | full (all longHi
 local diagRangeButtons = {}
 local diagCharts = {}
 local diagSyncGroup = nil
+local diagHintText = nil
 local incidentText = nil
 local clearIncBtn = nil
 local envFooterText = nil
@@ -37,6 +38,8 @@ local cpuSortMode = "recent" -- recent | session | peak | spikes
 
 -- Tab 3: Sessions & Replay widgets
 local sessionButtons = {}
+local sessionScrollOffset = 0
+local sessionPrevBtn, sessionNextBtn, sessionPageText = nil, nil, nil
 local selectedSessionIdx = nil
 local sessionDetailTitle, sessionSummaryText, sessionEventsText = nil, nil, nil
 local replayChart = nil
@@ -47,6 +50,7 @@ local replayMetricButtons = {}
 local settingsChecks = {}
 local pollButtons = {}
 local historyButtons = {}
+local historySummaryText = nil
 local maxSessionButtons = {}
 local scaleValText, alphaValText, alphaSlider, auditText, debugToggleBtn = nil, nil, nil, nil, nil
 
@@ -92,11 +96,19 @@ end
 local function formatCompactSpan(sec)
     sec = math.max(1, math.floor(sec + 0.5))
     if sec >= 3600 then
+        if sec % 3600 == 0 then
+            return string.format("%dh", sec / 3600)
+        end
         return string.format("%.1fh", sec / 3600)
     elseif sec >= 60 then
+        if sec % 60 == 0 then
+            return string.format("%dm", sec / 60)
+        elseif sec % 30 == 0 then
+            return string.format("%.1fm", sec / 60)
+        end
         local m = math.floor(sec / 60)
         local s = sec % 60
-        return s == 0 and string.format("%dm", m) or string.format("%dm%ds", m, s)
+        return string.format("%dm%ds", m, s)
     end
     return string.format("%ds", sec)
 end
@@ -164,7 +176,9 @@ local function createHealthCard(parent, width, height)
     card.secondary = secondary
 
     card:SetScript("OnEnter", function(self)
-        local lines = self.tooltipLines
+        local lines = (self.healthKey and ns.stats and ns.stats.GetHealthTooltipLines)
+            and ns.stats.GetHealthTooltipLines(self.healthKey, self.statusKey)
+            or nil
         if not lines then return end
         local C = ns.uiKit.COLORS
         local function toneRgb(tone)
@@ -195,6 +209,11 @@ local function createHealthCard(parent, width, height)
         GameTooltip:Show()
     end)
     card:SetScript("OnLeave", function(self)
+        if GameTooltip:IsOwned(self) then
+            GameTooltip:Hide()
+        end
+    end)
+    card:SetScript("OnHide", function(self)
         if GameTooltip:IsOwned(self) then
             GameTooltip:Hide()
         end
@@ -256,48 +275,126 @@ local function statusColor(status)
     else return C.good end
 end
 
-local function extractRingWindow(ring, outArr, maxCols, bucketSize, aggMode)
-    local total = ring and ring.count or 0
+-- Single fused extraction pass across all 15 lockstep Stats.longHistory rings
+-- using direct ring.values[] indexing (avoids 15x ring:Get() method-call passes).
+local function extractDiagnosticsWindow(lh, maxCols, bucketSize)
+    local evRing = lh.eventFlags
+    local total = evRing and evRing.count or 0
     if total == 0 then
         return 0
     end
+
+    local cap = evRing.capacity
+    local base = evRing.head - total
+    local hasFlag = ns.stats and ns.stats.HasEventFlag
+
+    local evData = evRing.values
+    local cbData = lh.inCombat.values
+    local bgData = lh.bgCapped.values
+    local fpsData = lh.fps.values
+    local frmData = lh.frameMs.values
+    local jitData = lh.frameJitterMs.values
+    local wpData = lh.worldPing.values
+    local hpData = lh.homePing.values
+    local lsData = lh.lossPct.values
+    local biData = lh.bwIn.values
+    local boData = lh.bwOut.values
+    local acData = lh.addonCpuMs.values
+    local apData = lh.appCpuMs.values
+    local mmData = lh.memMB.values
+    local gcData = lh.gcRateKBs.values
+
+    local d1, d2, d3, d4, d5, d6, d7, d8, d9 =
+        diagVals[1], diagVals[2], diagVals[3], diagVals[4], diagVals[5],
+        diagVals[6], diagVals[7], diagVals[8], diagVals[9]
+
     if bucketSize <= 1 then
         local take = math.min(total, maxCols)
         local startIdx = total - take + 1
         for i = 1, take do
-            outArr[i] = ring:Get(startIdx + i - 1) or 0
+            local slot = base + startIdx + i - 1
+            if slot <= 0 then slot = slot + cap end
+            diagEvFlags[i] = evData[slot] or 0
+            diagCombatFlags[i] = cbData[slot] or 0
+            diagBgCapFlags[i] = bgData[slot] or 0
+            d1[i] = fpsData[slot] or 0
+            d2[i] = frmData[slot] or 0
+            d3[i] = jitData[slot] or 0
+            d4[i] = wpData[slot] or 0
+            diagHomePingVals[i] = hpData[slot] or 0
+            d5[i] = lsData[slot] or 0
+            d6[i] = biData[slot] or 0
+            diagBwOutVals[i] = boData[slot] or 0
+            d7[i] = acData[slot] or 0
+            diagAppCpuVals[i] = apData[slot] or 0
+            d8[i] = mmData[slot] or 0
+            d9[i] = gcData[slot] or 0
         end
         return take
     end
 
     local numBuckets = math.min(maxCols, math.ceil(total / bucketSize))
-    local usedSamples = numBuckets * bucketSize
-    local startIdx = total - usedSamples + 1
+    local startIdx = total - (numBuckets * bucketSize) + 1
     for b = 1, numBuckets do
         local s0 = startIdx + (b - 1) * bucketSize
         local s1 = math.min(total, s0 + bucketSize - 1)
-        local acc = nil
+        if s0 < 1 then s0 = 1 end
+
+        local evAcc, cbAcc, bgAcc = 0, 0, 0
+        local fpsMin = nil
+        local frmMax, jitMax, wpMax, hpMax, lsMax = 0, 0, 0, 0, 0
+        local biMax, boMax, acMax, apMax, mmMax, gcMax = 0, 0, 0, 0, 0, 0
+
         for k = s0, s1 do
-            if k >= 1 then
-                local v = ring:Get(k) or 0
-                if aggMode == "min" then
-                    if v > 0 and (acc == nil or v < acc) then acc = v end
-                elseif aggMode == "orFlags" then
-                    acc = acc or 0
-                    if v > 0 and ns.stats and ns.stats.HasEventFlag then
-                        for fi = 1, 6 do
-                            local fl = EVENT_FLAG_BITS[fi]
-                            if ns.stats.HasEventFlag(v, fl) and not ns.stats.HasEventFlag(acc, fl) then
-                                acc = acc + fl
-                            end
+            local slot = base + k
+            if slot <= 0 then slot = slot + cap end
+
+            local ev = evData[slot] or 0
+            if ev > 0 and hasFlag then
+                if evAcc == 0 then
+                    evAcc = ev
+                elseif ev ~= evAcc then
+                    for fi = 1, 6 do
+                        local fl = EVENT_FLAG_BITS[fi]
+                        if hasFlag(ev, fl) and not hasFlag(evAcc, fl) then
+                            evAcc = evAcc + fl
                         end
                     end
-                else
-                    if acc == nil or v > acc then acc = v end
                 end
             end
+            if (cbData[slot] or 0) > cbAcc then cbAcc = 1 end
+            if (bgData[slot] or 0) > bgAcc then bgAcc = 1 end
+
+            local fv = fpsData[slot] or 0
+            if fv > 0 and (fpsMin == nil or fv < fpsMin) then fpsMin = fv end
+            local v = frmData[slot] or 0; if v > frmMax then frmMax = v end
+            v = jitData[slot] or 0; if v > jitMax then jitMax = v end
+            v = wpData[slot] or 0; if v > wpMax then wpMax = v end
+            v = hpData[slot] or 0; if v > hpMax then hpMax = v end
+            v = lsData[slot] or 0; if v > lsMax then lsMax = v end
+            v = biData[slot] or 0; if v > biMax then biMax = v end
+            v = boData[slot] or 0; if v > boMax then boMax = v end
+            v = acData[slot] or 0; if v > acMax then acMax = v end
+            v = apData[slot] or 0; if v > apMax then apMax = v end
+            v = mmData[slot] or 0; if v > mmMax then mmMax = v end
+            v = gcData[slot] or 0; if v > gcMax then gcMax = v end
         end
-        outArr[b] = acc or 0
+
+        diagEvFlags[b] = evAcc
+        diagCombatFlags[b] = cbAcc
+        diagBgCapFlags[b] = bgAcc
+        d1[b] = fpsMin or 0
+        d2[b] = frmMax
+        d3[b] = jitMax
+        d4[b] = wpMax
+        diagHomePingVals[b] = hpMax
+        d5[b] = lsMax
+        d6[b] = biMax
+        diagBwOutVals[b] = boMax
+        d7[b] = acMax
+        diagAppCpuVals[b] = apMax
+        d8[b] = mmMax
+        d9[b] = gcMax
     end
     return numBuckets
 end
@@ -431,7 +528,7 @@ local function refreshDiagnostics()
     local Kit = ns.uiKit
     local cur = ns.stats.current
     local lh = ns.stats.longHistory
-    if not (ns.stats.environment and ns.stats.environment.realm) then
+    if not (ns.stats.environment and ns.stats.environment.clientVersion) then
         ns.stats.CaptureEnvironment()
     end
     local env = ns.stats.environment or {}
@@ -454,7 +551,7 @@ local function refreshDiagnostics()
             card.titleText = info.title
             card.badgeText = info.badge
             card.statusKey = info.status
-            card.tooltipLines = info.tooltipLines
+            card.healthKey = key
         end
     end
 
@@ -462,11 +559,16 @@ local function refreshDiagnostics()
     local sampleInterval = (ns.db and ns.db.sampleInterval) or 1.0
     local longCap = (ns.stats and ns.stats.GetLongHistorySize and ns.stats.GetLongHistorySize()) or 300
     local fullBucket = math.max(1, math.ceil(longCap / DIAG_COLS))
+    local midBucket = math.min(fullBucket, math.max(1, math.floor(fullBucket / 2)))
 
     local nearSpan = DIAG_COLS * sampleInterval
-    local midSpan = (DIAG_COLS * 2) * sampleInterval
+    local midSpan = (DIAG_COLS * midBucket) * sampleInterval
     local fullSpan = (DIAG_COLS * fullBucket) * sampleInterval
 
+    if diagHintText then
+        local pollLbl = sampleInterval == math.floor(sampleInterval) and string.format("%ds", sampleInterval) or string.format("%.1fs", sampleInterval)
+        diagHintText:SetText(string.format("All 9 Timelines @ %s  |cff607286(hover any chart to scrub synced; zoom right ->)|r", pollLbl))
+    end
     if diagRangeButtons.near then diagRangeButtons.near.label:SetText(formatCompactSpan(nearSpan)) end
     if diagRangeButtons.mid then diagRangeButtons.mid.label:SetText(formatCompactSpan(midSpan)) end
     if diagRangeButtons.full then diagRangeButtons.full.label:SetText(formatCompactSpan(fullSpan)) end
@@ -474,30 +576,15 @@ local function refreshDiagnostics()
         btn:SetActive(k == diagRange)
     end
 
-    -- 3. All 9 synchronized charts
-    local bucketSize = (diagRange == "full") and fullBucket or ((diagRange == "mid") and 2 or 1)
+    -- 3. All 9 synchronized charts (single fused pass across all 15 lockstep rings)
+    local bucketSize = (diagRange == "full") and fullBucket or ((diagRange == "mid") and midBucket or 1)
     local stepSec = bucketSize * sampleInterval
-    local count = extractRingWindow(lh.eventFlags, diagEvFlags, DIAG_COLS, bucketSize, "orFlags")
-    extractRingWindow(lh.inCombat, diagCombatFlags, DIAG_COLS, bucketSize, "max")
-    extractRingWindow(lh.bgCapped, diagBgCapFlags, DIAG_COLS, bucketSize, "max")
+    local count = extractDiagnosticsWindow(lh, DIAG_COLS, bucketSize)
 
     for i = 1, count do
         diagTimeLabels[i] = formatAgo((count - i) * stepSec)
     end
     diagCharts[1]._lastSeriesCount = count
-
-    extractRingWindow(lh.fps, diagVals[1], DIAG_COLS, bucketSize, "min")
-    extractRingWindow(lh.frameMs, diagVals[2], DIAG_COLS, bucketSize, "max")
-    extractRingWindow(lh.frameJitterMs, diagVals[3], DIAG_COLS, bucketSize, "max")
-    extractRingWindow(lh.worldPing, diagVals[4], DIAG_COLS, bucketSize, "max")
-    extractRingWindow(lh.homePing, diagHomePingVals, DIAG_COLS, bucketSize, "max")
-    extractRingWindow(lh.lossPct, diagVals[5], DIAG_COLS, bucketSize, "max")
-    extractRingWindow(lh.bwIn, diagVals[6], DIAG_COLS, bucketSize, "max")
-    extractRingWindow(lh.bwOut, diagBwOutVals, DIAG_COLS, bucketSize, "max")
-    extractRingWindow(lh.addonCpuMs, diagVals[7], DIAG_COLS, bucketSize, "max")
-    extractRingWindow(lh.appCpuMs, diagAppCpuVals, DIAG_COLS, bucketSize, "max")
-    extractRingWindow(lh.memMB, diagVals[8], DIAG_COLS, bucketSize, "max")
-    extractRingWindow(lh.gcRateKBs, diagVals[9], DIAG_COLS, bucketSize, "max")
 
     Kit.UpdateAreaChartFromArrays(diagCharts[1], diagVals[1], count, Kit.SCALE_STEPS.fps, Kit.FpsColor, fmtGridFps, nil, diagEvFlags, diagTimeLabels, cur, stepSec)
     Kit.UpdateAreaChartFromArrays(diagCharts[2], diagVals[2], count, Kit.SCALE_STEPS.frametime, Kit.FrameTimeColor, fmtGridFrame, nil, diagEvFlags, diagTimeLabels, cur, stepSec)
@@ -537,7 +624,7 @@ local function refreshDiagnostics()
     local scaleStr = rsNum and string.format("%d%%", math.floor(rsNum * 100 + 0.5)) or "100%"
     local vsyncStr = env.vsync == "1" and "On" or (env.vsync == "0" and "Off" or "?")
     local nagleStr = env.disableServerNagle == "1" and "Off" or (env.disableServerNagle == "0" and "On" or "?")
-    envFooterText:SetText(string.format(
+    local footerStr = string.format(
         "|cff8fa2b8%s (%s)|r  |  %s  |  %s %s %s  |  FPS %s (bg %s) VSync %s  |  Nagle %s SQW %s  |  Zone %s  |  AddOns %s/%s",
         tostring(env.clientVersion or "?"), tostring(env.interfaceVersion or "?"),
         tostring(env.region or "?"),
@@ -546,7 +633,11 @@ local function refreshDiagnostics()
         nagleStr, tostring(env.spellQueueWindow or "?"),
         tostring(cur.zone or "?"),
         tostring(env.loadedAddOns or "?"), tostring(env.totalAddOns or "?")
-    ))
+    )
+    if envFooterText._lastText ~= footerStr then
+        envFooterText._lastText = footerStr
+        envFooterText:SetText(footerStr)
+    end
 end
 
 -- ============================================================================
@@ -754,7 +845,8 @@ local function onReplayTooltip(chart, colIdx, timeLbl, val, bgVal, flags)
             for i = #evs, 1, -1 do
                 local ev = evs[i]
                 local et = ev.t or 0
-                if et >= bkt.tStart and et <= bkt.tEnd then
+                local inBucket = (bkt.isFirst and et >= 0 or et > bkt.tStart) and et <= bkt.tEnd
+                if inBucket then
                     GameTooltip:AddLine(string.format("  [+%s] %s  %s", formatDuration(et), formatIncidentKind(ev.kind), formatSessionEventDetail(ev)), 0.95, 0.78, 0.52, true)
                     shown = shown + 1
                     if shown >= 3 then break end
@@ -873,6 +965,7 @@ local function refreshSessionReplay(sess)
         bkt.inCombat = combatFlag
         bkt.bgCapped = bgCapFlag
         bkt.groupSize = grpMax
+        bkt.isFirst = (b == 1)
         bkt.tStart = (b == 1) and 0 or prevTEnd
         bkt.tEnd = lastT
         prevTEnd = lastT
@@ -889,15 +982,20 @@ local function refreshSessionReplay(sess)
         replayBuckets[outCount].tEnd = dur
     end
 
-    -- Map recorded session events onto replay bucket event markers
+    -- Map recorded session events onto replay bucket event markers (guard against non-monotonic clocks)
     local evs = sess.events
     if evs and #evs > 0 and ns.stats and ns.stats.HasEventFlag then
         local bIdx = 1
+        local prevEt = -1
         for i = 1, #evs do
             local ev = evs[i]
             local flag = eventKindToFlag(ev.kind)
             if flag > 0 then
                 local et = ev.t or 0
+                if et < prevEt then
+                    bIdx = 1
+                end
+                prevEt = et
                 while bIdx < outCount and replayBuckets[bIdx].tEnd < et do
                     bIdx = bIdx + 1
                 end
@@ -1005,9 +1103,16 @@ local function refreshSessions()
         selectedSessionIdx = count > 0 and count or nil
     end
 
+    local maxOffset = math.max(0, count - SESSION_LIST_SLOTS)
+    if sessionScrollOffset > maxOffset then
+        sessionScrollOffset = maxOffset
+    elseif sessionScrollOffset < 0 then
+        sessionScrollOffset = 0
+    end
+
     for slot = 1, SESSION_LIST_SLOTS do
         local btn = sessionButtons[slot]
-        local idx = count - (slot - 1)
+        local idx = count - sessionScrollOffset - (slot - 1)
         local sess = idx >= 1 and sessions[idx] or nil
         if sess then
             local dur = (sess.endedAt or sess.startedAt or 0) - (sess.startedAt or 0)
@@ -1019,6 +1124,20 @@ local function refreshSessions()
             btn:Show()
         else
             btn:Hide()
+        end
+    end
+
+    local showPaging = count > SESSION_LIST_SLOTS
+    if sessionPrevBtn then sessionPrevBtn:SetShown(showPaging) end
+    if sessionNextBtn then sessionNextBtn:SetShown(showPaging) end
+    if sessionPageText then
+        if showPaging then
+            local firstVis = sessionScrollOffset + 1
+            local lastVis = math.min(count, sessionScrollOffset + SESSION_LIST_SLOTS)
+            sessionPageText:SetText(string.format("%d-%d/%d", firstVis, lastVis, count))
+            sessionPageText:Show()
+        else
+            sessionPageText:Hide()
         end
     end
 
@@ -1042,6 +1161,19 @@ local function refreshSettingsAndAudit()
     local curHist = ns.db.longHistorySize or 300
     for val, btn in pairs(historyButtons) do
         btn:SetActive(curHist == val)
+        local spanLbl = formatCompactSpan(val * curPoll)
+        btn.label:SetText(spanLbl)
+        btn.tooltipText = string.format("Keep %d Diagnostics samples (%s at %.2gs polling)", val, spanLbl, curPoll)
+        btn.tooltipSubText = "View this history using the Full zoom button on the Dashboard Diagnostics tab."
+    end
+    if historySummaryText then
+        local fullBucket = math.max(1, math.ceil(curHist / DIAG_COLS))
+        local midBucket = math.min(fullBucket, math.max(1, math.floor(fullBucket / 2)))
+        local hudSpan = formatCompactSpan(60 * curPoll)
+        local nearS = formatCompactSpan(DIAG_COLS * curPoll)
+        local midS = formatCompactSpan(DIAG_COLS * midBucket * curPoll)
+        local fullS = formatCompactSpan(DIAG_COLS * fullBucket * curPoll)
+        historySummaryText:SetText(string.format("HUD: %s  |  Dashboard Full view: %s (%s / %s / %s)", hudSpan, fullS, nearS, midS, fullS))
     end
     local curMaxSess = (ns.db.recorder and ns.db.recorder.maxSessions) or 20
     for val, btn in pairs(maxSessionButtons) do
@@ -1055,7 +1187,8 @@ local function refreshSettingsAndAudit()
         alphaSlider:SetSliderValue(bgAlpha)
     end
 
-    local audit = (ns.stats and ns.stats.apiAudit) or (ns.db and ns.db.apiAudit) or {}
+    local liveAudit = ns.stats and ns.stats.apiAudit
+    local audit = (liveAudit and next(liveAudit)) and liveAudit or (ns.db and ns.db.apiAudit) or {}
     local metrics = {}
     for k in pairs(audit.addOnProfilerMetrics or {}) do
         table.insert(metrics, k)
@@ -1129,6 +1262,7 @@ function Dashboard.Refresh()
     end
     local dbg = ns.db and ns.db.debug
     local t0 = dbg and ns.DebugNowMs() or nil
+    local memBefore = dbg and collectgarbage("count") or nil
     if activeTab == "diagnostics" then
         refreshDiagnostics()
     elseif activeTab == "addons" then
@@ -1139,7 +1273,8 @@ function Dashboard.Refresh()
         refreshSettingsAndAudit()
     end
     if dbg then
-        ns.DebugRecord("dashboardRefresh", ns.DebugNowMs() - t0)
+        local memAfter = collectgarbage("count") or memBefore
+        ns.DebugRecord("dashboardRefresh", ns.DebugNowMs() - t0, math.max(0, memAfter - memBefore))
     end
 end
 
@@ -1163,6 +1298,21 @@ local function buildDashboard()
     frame:RegisterForDrag("LeftButton")
     frame:SetScript("OnDragStart", frame.StartMoving)
     frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
+    frame:SetScript("OnHide", function()
+        if diagSyncGroup then
+            diagSyncGroup:Clear()
+        end
+        if GameTooltip and GameTooltip:IsShown() then
+            local owner = GameTooltip:GetOwner()
+            while owner do
+                if owner == frame then
+                    GameTooltip:Hide()
+                    break
+                end
+                owner = owner.GetParent and owner:GetParent() or nil
+            end
+        end
+    end)
     Kit.ApplyFlatBackdrop(frame, Kit.COLORS.bg, Kit.COLORS.border, 0.95)
     frame:Hide()
 
@@ -1240,11 +1390,11 @@ local function buildDashboard()
 
         -- Toolbar row (hint left + timeframe pills right)
         local barY = -60
-        local hintFs = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        hintFs:SetPoint("TOPLEFT", p, "TOPLEFT", 2, barY - 3)
-        hintFs:SetTextColor(Kit.COLORS.muted[1], Kit.COLORS.muted[2], Kit.COLORS.muted[3])
-        Kit.SetFontSize(hintFs, 9.5, "")
-        hintFs:SetText("All 9 Synchronized Timelines  |cff607286(hover any chart to scrub all 9 simultaneously)|r")
+        diagHintText = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        diagHintText:SetPoint("TOPLEFT", p, "TOPLEFT", 2, barY - 3)
+        diagHintText:SetTextColor(Kit.COLORS.muted[1], Kit.COLORS.muted[2], Kit.COLORS.muted[3])
+        Kit.SetFontSize(diagHintText, 9.5, "")
+        diagHintText:SetText("All 9 Synchronized Timelines  |cff607286(hover any chart to scrub synced)|r")
 
         local rangeSpecs = {
             { key = "near", label = "1m",  w = 54 },
@@ -1348,6 +1498,9 @@ local function buildDashboard()
         envFooterFrame:SetScript("OnLeave", function(self)
             if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
         end)
+        envFooterFrame:SetScript("OnHide", function(self)
+            if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+        end)
     end
 
     -- ------------------------------------------------------------------------
@@ -1409,6 +1562,11 @@ local function buildDashboard()
                     GameTooltip:Hide()
                 end
             end)
+            cb:SetScript("OnHide", function(self)
+                if GameTooltip:IsOwned(self) then
+                    GameTooltip:Hide()
+                end
+            end)
             cpuBars[i] = cb
 
             local mb = createDetailsBar(memCard, colW - 14, Kit.COLORS.accent)
@@ -1431,8 +1589,42 @@ local function buildDashboard()
         local listW = 240
         local detailW = innerW - listW - 10
 
-        local listBox = createSectionCard(p, listW, 500, "Saved Sessions (Newest First)")
+        local listBox = createSectionCard(p, listW, 500, "Saved Sessions")
         listBox:SetPoint("TOPLEFT", p, "TOPLEFT", 0, 0)
+        listBox:EnableMouseWheel(true)
+        listBox:SetScript("OnMouseWheel", function(_, delta)
+            local sessions = (ns.db and ns.db.sessions) or {}
+            local maxOffset = math.max(0, #sessions - SESSION_LIST_SLOTS)
+            local nextOff = math.max(0, math.min(maxOffset, sessionScrollOffset - (delta * 3)))
+            if nextOff ~= sessionScrollOffset then
+                sessionScrollOffset = nextOff
+                refreshSessions()
+            end
+        end)
+
+        sessionNextBtn = Kit.CreateButton(listBox, 16, 15, ">", function()
+            local sessions = (ns.db and ns.db.sessions) or {}
+            local maxOffset = math.max(0, #sessions - SESSION_LIST_SLOTS)
+            sessionScrollOffset = math.min(maxOffset, sessionScrollOffset + SESSION_LIST_SLOTS)
+            refreshSessions()
+        end, "Older sessions")
+        sessionNextBtn:SetPoint("TOPRIGHT", listBox, "TOPRIGHT", -6, -4)
+        Kit.SetFontSize(sessionNextBtn.label, 8.5, "")
+        sessionNextBtn:Hide()
+
+        sessionPrevBtn = Kit.CreateButton(listBox, 16, 15, "<", function()
+            sessionScrollOffset = math.max(0, sessionScrollOffset - SESSION_LIST_SLOTS)
+            refreshSessions()
+        end, "Newer sessions")
+        sessionPrevBtn:SetPoint("RIGHT", sessionNextBtn, "LEFT", -2, 0)
+        Kit.SetFontSize(sessionPrevBtn.label, 8.5, "")
+        sessionPrevBtn:Hide()
+
+        sessionPageText = listBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        sessionPageText:SetPoint("RIGHT", sessionPrevBtn, "LEFT", -5, 0)
+        sessionPageText:SetTextColor(Kit.COLORS.muted[1], Kit.COLORS.muted[2], Kit.COLORS.muted[3])
+        Kit.SetFontSize(sessionPageText, 8.5, "")
+        sessionPageText:Hide()
 
         for i = 1, SESSION_LIST_SLOTS do
             local btn = Kit.CreateButton(listBox, listW - 12, 22, "", function(self)
@@ -1513,6 +1705,7 @@ local function buildDashboard()
 
         local startBtn = Kit.CreateButton(p, 130, 22, "Start New Session", function()
             ns.recorder.StartSession()
+            sessionScrollOffset = 0
             selectedSessionIdx = #ns.db.sessions
             ns.ui.Refresh(ns.stats.current)
             refreshSessions()
@@ -1534,6 +1727,7 @@ local function buildDashboard()
 
         local clearBtn = Kit.CreateButton(p, 115, 22, "Clear All Sessions", function()
             ns.recorder.ClearSessions()
+            sessionScrollOffset = 0
             selectedSessionIdx = nil
             refreshSessions()
             ns.Print("Cleared all saved sessions.")
@@ -1607,37 +1801,49 @@ local function buildDashboard()
         end
 
         addPillRow(-262, "Poll Rate", {
-            { val = 0.5, label = "0.5s", w = 38, tip = "Sample every 0.5 seconds (higher resolution)" },
-            { val = 1.0, label = "1s",   w = 34, tip = "Sample every 1 second (default)" },
-            { val = 2.0, label = "2s",   w = 34, tip = "Sample every 2 seconds (lower overhead)" },
-            { val = 5.0, label = "5s",   w = 34, tip = "Sample every 5 seconds (minimal overhead)" },
+            { val = 0.1, label = "0.1s", w = 34, tip = "Sample every 0.1 seconds (10 Hz ultra-high resolution)" },
+            { val = 0.5, label = "0.5s", w = 34, tip = "Sample every 0.5 seconds (higher resolution)" },
+            { val = 1.0, label = "1s",   w = 28, tip = "Sample every 1 second (default)" },
+            { val = 2.0, label = "2s",   w = 28, tip = "Sample every 2 seconds (lower overhead)" },
+            { val = 5.0, label = "5s",   w = 28, tip = "Sample every 5 seconds (minimal overhead)" },
         }, pollButtons, function(val)
             ns.db.sampleInterval = val
             ns.ui.ApplyLayout()
             ns.ui.Refresh(ns.stats.current)
         end)
 
-        addPillRow(-285, "Live History", {
-            { val = 300,  label = "300",  w = 36, tip = "Keep 300 ticks (5m at 1s polling)" },
-            { val = 600,  label = "600",  w = 36, tip = "Keep 600 ticks (10m at 1s polling)" },
-            { val = 900,  label = "900",  w = 36, tip = "Keep 900 ticks (15m at 1s polling)" },
-            { val = 1800, label = "1800", w = 40, tip = "Keep 1800 ticks (30m at 1s polling)" },
+        addPillRow(-285, "Diag History", {
+            { val = 300,  label = "5m",  w = 38, tip = "Keep 300 Diagnostics ticks" },
+            { val = 600,  label = "10m", w = 38, tip = "Keep 600 Diagnostics ticks" },
+            { val = 900,  label = "15m", w = 38, tip = "Keep 900 Diagnostics ticks" },
+            { val = 1800, label = "30m", w = 40, tip = "Keep 1800 Diagnostics ticks" },
         }, historyButtons, function(val)
             ns.stats.SetLongHistorySize(val)
         end)
 
-        addPillRow(-308, "Saved Sessions", {
+        historySummaryText = cfgBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        historySummaryText:SetPoint("TOPLEFT", cfgBox, "TOPLEFT", 12, -306)
+        historySummaryText:SetWidth(leftW - 24)
+        historySummaryText:SetJustifyH("LEFT")
+        historySummaryText:SetWordWrap(false)
+        historySummaryText:SetTextColor(Kit.COLORS.muted[1], Kit.COLORS.muted[2], Kit.COLORS.muted[3])
+        Kit.SetFontSize(historySummaryText, 8.5, "")
+
+        addPillRow(-326, "Saved Sessions", {
             { val = 5,  label = "5",  w = 34, tip = "Keep up to 5 recorded sessions in SavedVariables" },
             { val = 10, label = "10", w = 34, tip = "Keep up to 10 recorded sessions in SavedVariables" },
             { val = 20, label = "20", w = 34, tip = "Keep up to 20 recorded sessions (default)" },
             { val = 50, label = "50", w = 34, tip = "Keep up to 50 recorded sessions in SavedVariables" },
         }, maxSessionButtons, function(val)
             ns.db.recorder.maxSessions = val
+            if ns.recorder and ns.recorder.PruneSessions then
+                ns.recorder.PruneSessions()
+            end
         end)
 
         -- Scale stepper
         local scaleLbl = cfgBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        scaleLbl:SetPoint("TOPLEFT", cfgBox, "TOPLEFT", 12, -335)
+        scaleLbl:SetPoint("TOPLEFT", cfgBox, "TOPLEFT", 12, -353)
         Kit.SetFontSize(scaleLbl, 9.5, "")
         scaleLbl:SetText("HUD Scale")
 
@@ -1646,7 +1852,7 @@ local function buildDashboard()
             ns.ui.ApplyLayout()
             refreshSettingsAndAudit()
         end)
-        scalePlus:SetPoint("TOPRIGHT", cfgBox, "TOPRIGHT", -12, -332)
+        scalePlus:SetPoint("TOPRIGHT", cfgBox, "TOPRIGHT", -12, -350)
 
         scaleValText = cfgBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         scaleValText:SetPoint("RIGHT", scalePlus, "LEFT", -6, 0)
@@ -1661,12 +1867,12 @@ local function buildDashboard()
 
         -- Background opacity slider (0% - 100%, live drag + mouse wheel)
         local alphaLbl = cfgBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        alphaLbl:SetPoint("TOPLEFT", cfgBox, "TOPLEFT", 12, -358)
+        alphaLbl:SetPoint("TOPLEFT", cfgBox, "TOPLEFT", 12, -376)
         Kit.SetFontSize(alphaLbl, 9.5, "")
         alphaLbl:SetText("HUD Opacity")
 
         alphaValText = cfgBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        alphaValText:SetPoint("TOPRIGHT", cfgBox, "TOPRIGHT", -12, -358)
+        alphaValText:SetPoint("TOPRIGHT", cfgBox, "TOPRIGHT", -12, -376)
         alphaValText:SetJustifyH("RIGHT")
         alphaValText:SetTextColor(Kit.COLORS.accent[1], Kit.COLORS.accent[2], Kit.COLORS.accent[3])
         Kit.SetFontSize(alphaValText, 9.5, "")
@@ -1677,7 +1883,7 @@ local function buildDashboard()
             alphaValText:SetText(string.format("%d%%", math.floor(rounded * 100 + 0.5)))
             ns.ui.ApplyLayout()
         end)
-        alphaSlider:SetPoint("TOPLEFT", cfgBox, "TOPLEFT", 12, -374)
+        alphaSlider:SetPoint("TOPLEFT", cfgBox, "TOPLEFT", 12, -392)
 
         local resetBtn = Kit.CreateButton(cfgBox, leftW - 24, 22, "Reset HUD Position & Defaults", function()
             ns.stats.ResetCounters()
@@ -1702,11 +1908,11 @@ local function buildDashboard()
 
         debugToggleBtn = Kit.CreateButton(apiBox, rightW - 24, 22, "Debug Timing: OFF", function()
             ns.db.debug = not ns.db.debug
-            if ns.db.debug and not ns.db.debugStats then
+            if ns.db.debug then
                 ns.DebugClear()
             end
             refreshSettingsAndAudit()
-            ns.Print(ns.db.debug and "Internal debug timing enabled (saved to PerfScopeDB.debugStats)." or "Internal debug timing disabled.")
+            ns.Print(ns.db.debug and "Internal debug timing enabled (fresh log started in PerfScopeDB.debugStats)." or "Internal debug timing disabled.")
         end, "Log internal microsecond phase timings & bar cache stats to PerfScopeDB.debugStats")
         debugToggleBtn:SetPoint("BOTTOMLEFT", apiBox, "BOTTOMLEFT", 12, 40)
 
@@ -1755,10 +1961,18 @@ function Dashboard.Toggle()
     end
 end
 
+local lastSettingsDebugRefreshAt = 0
+
 ns.RegisterCallback("STATS_UPDATED", function()
     if frame and frame:IsShown() then
-        if activeTab == "diagnostics" or (activeTab == "settings" and ns.db and ns.db.debug) then
+        if activeTab == "diagnostics" then
             Dashboard.Refresh()
+        elseif activeTab == "settings" and ns.db and ns.db.debug then
+            local now = GetTime()
+            if (now - lastSettingsDebugRefreshAt) >= 1.0 then
+                lastSettingsDebugRefreshAt = now
+                Dashboard.Refresh()
+            end
         elseif activeTab == "sessions" then
             local sessions = ns.db and ns.db.sessions
             local active = ns.recorder and ns.recorder.GetActiveSession()
@@ -1766,5 +1980,11 @@ ns.RegisterCallback("STATS_UPDATED", function()
                 Dashboard.Refresh()
             end
         end
+    end
+end)
+
+ns.RegisterCallback("CONFIG_RESET", function()
+    if frame and frame:IsShown() then
+        Dashboard.Refresh()
     end
 end)

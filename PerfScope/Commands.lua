@@ -18,7 +18,7 @@ local function printHelp()
     ns.Print("  /perfscope show | hide | toggle        - Show or hide the HUD window")
     ns.Print("  /perfscope lock | unlock               - Lock or unlock dragging")
     ns.Print("  /perfscope scale <0.6-2.0>             - Resize the HUD window")
-    ns.Print("  /perfscope poll <0.25-10>              - Set sampling interval in seconds (default 1.0)")
+    ns.Print("  /perfscope poll <0.1-10>               - Set sampling interval in seconds (default 1.0)")
     ns.Print("  /perfscope history <60-3600>           - Set Diagnostics live history sample count (default 300)")
     ns.Print("  /perfscope hidegraph <graph>           - Hide graph (fps, ping, loss, frametime, bandwidth, cpu, memory)")
     ns.Print("  /perfscope showgraph <graph>           - Show a graph")
@@ -231,14 +231,14 @@ local function handleSlashCommand(msg)
         end
     elseif cmd == "poll" then
         local num = tonumber(arg)
-        if num and num >= 0.25 and num <= 10.0 then
+        if num and num >= 0.1 and num <= 10.0 then
             ns.db.sampleInterval = num
             ns.ui.ApplyLayout()
             ns.ui.Refresh(ns.stats.current)
             if ns.dashboard and ns.dashboard.Refresh then ns.dashboard.Refresh() end
             ns.Print(string.format("Poll interval set to %.2fs.", num))
         else
-            ns.Print("Usage: /perfscope poll <0.25 - 10.0> (seconds)")
+            ns.Print("Usage: /perfscope poll <0.1 - 10.0> (seconds)")
         end
     elseif cmd == "history" then
         local num = tonumber(arg)
@@ -265,11 +265,11 @@ local function handleSlashCommand(msg)
         end
     elseif cmd == "debug" then
         if arg == "on" then
-            ns.db.debug = true
-            if not ns.db.debugStats then
+            if not ns.db.debug then
                 ns.DebugClear()
             end
-            ns.Print("Internal debug timing enabled (saved to PerfScopeDB.debugStats).")
+            ns.db.debug = true
+            ns.Print("Internal debug timing enabled (fresh log started in PerfScopeDB.debugStats).")
         elseif arg == "off" then
             ns.db.debug = false
             ns.Print("Internal debug timing disabled.")

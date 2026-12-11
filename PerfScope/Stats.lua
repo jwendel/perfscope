@@ -196,6 +196,8 @@ local lastWorldPing = nil
 local lastHomePing = nil
 local lastLuaMemKB = nil
 local lastLuaMemAt = nil
+local gcCycleDropKB = 0
+local gcCycleMaxFrameMs = 0
 local lastSpikeAt = 0
 local lastStutterAt = 0
 local lastStallAt = 0
@@ -361,6 +363,31 @@ function Stats.RunApiAudit()
     return Stats.apiAudit
 end
 
+local function cmpCpuMsDesc(a, b)
+    return (a.ms or 0) > (b.ms or 0)
+end
+
+local function cmpSpikeSeverityDesc(a, b)
+    if (a.over100 or 0) ~= (b.over100 or 0) then return (a.over100 or 0) > (b.over100 or 0) end
+    if (a.over50 or 0) ~= (b.over50 or 0) then return (a.over50 or 0) > (b.over50 or 0) end
+    if (a.over10 or 0) ~= (b.over10 or 0) then return (a.over10 or 0) > (b.over10 or 0) end
+    return (a.peakMs or 0) > (b.peakMs or 0)
+end
+
+local function cmpSessionCpuDesc(a, b)
+    return (a.sessionMs or a.ms or 0) > (b.sessionMs or b.ms or 0)
+end
+
+local function cmpMemKbDesc(a, b)
+    return (a.kb or 0) > (b.kb or 0)
+end
+
+local function cmpRecentAddonDesc(a, b)
+    if a.over100 ~= b.over100 then return a.over100 > b.over100 end
+    if a.over50 ~= b.over50 then return a.over50 > b.over50 end
+    return a.peakMs > b.peakMs
+end
+
 -- Fast per-addon CPU scan using C_AddOnProfiler (safe to run periodically).
 function Stats.RefreshAddonCpu()
     local hasCpu = Stats.current.profilerEnabled
@@ -447,13 +474,14 @@ function Stats.RefreshAddonCpu()
         end
     end
 
-    table.sort(cpuList, function(a, b) return a.ms > b.ms end)
+    table.sort(cpuList, cmpCpuMsDesc)
     local topCpu = {}
     for i = 1, math.min(10, #cpuList) do
         topCpu[i] = cpuList[i]
     end
     Stats.current.cpuAddonsAll = cpuList
     Stats.current.topCpuAddons = topCpu
+    Stats.current.topSpikeAddons = Stats.GetTopSpikeAddons(10)
 
     -- Seed spike baselines only AFTER loading grace settles so login-time addon
     -- initialization spikes don't flood the live Incident Feed right after /reload.
@@ -514,12 +542,7 @@ function Stats.GetTopSpikeAddons(limit)
             table.insert(out, it)
         end
     end
-    table.sort(out, function(a, b)
-        if (a.over100 or 0) ~= (b.over100 or 0) then return (a.over100 or 0) > (b.over100 or 0) end
-        if (a.over50 or 0) ~= (b.over50 or 0) then return (a.over50 or 0) > (b.over50 or 0) end
-        if (a.over10 or 0) ~= (b.over10 or 0) then return (a.over10 or 0) > (b.over10 or 0) end
-        return (a.peakMs or 0) > (b.peakMs or 0)
-    end)
+    table.sort(out, cmpSpikeSeverityDesc)
     local maxN = limit or 10
     if #out > maxN then
         for i = #out, maxN + 1, -1 do
@@ -535,9 +558,7 @@ function Stats.GetTopSessionCpuAddons(limit)
     for i = 1, #src do
         out[i] = src[i]
     end
-    table.sort(out, function(a, b)
-        return (a.sessionMs or a.ms or 0) > (b.sessionMs or b.ms or 0)
-    end)
+    table.sort(out, cmpSessionCpuDesc)
     local maxN = limit or 10
     if #out > maxN then
         for i = #out, maxN + 1, -1 do
@@ -585,7 +606,7 @@ function Stats.RefreshAddonMemory(force)
         end
     end
 
-    table.sort(memList, function(a, b) return a.kb > b.kb end)
+    table.sort(memList, cmpMemKbDesc)
     local topMem = {}
     for i = 1, math.min(10, #memList) do
         topMem[i] = memList[i]
@@ -833,28 +854,46 @@ local function takeSample()
     -- expensive UpdateAddOnMemoryUsage strictly on-demand)
     cur.luaMemKB = collectgarbage("count") or 0
     if not inGrace then
-        if lastLuaMemKB ~= nil and lastLuaMemAt ~= nil then
-            local deltaKB = cur.luaMemKB - lastLuaMemKB
+        if lastLuaMemKB == nil or lastLuaMemAt == nil then
+            lastLuaMemKB = cur.luaMemKB
+            lastLuaMemAt = now
+        else
             local dt = now - lastLuaMemAt
             if dt >= 0.2 then
-                if deltaKB >= 0 then
-                    local rate = deltaKB / dt
-                    if cur.gcRateKBs <= 0 then
-                        cur.gcRateKBs = rate
-                    else
-                        cur.gcRateKBs = cur.gcRateKBs * 0.7 + rate * 0.3
+                local deltaKB = cur.luaMemKB - lastLuaMemKB
+                if deltaKB <= -1024 then
+                    -- Coalesce consecutive incremental GC sweep ticks into a single sweep event
+                    gcCycleDropKB = gcCycleDropKB + (-deltaKB)
+                    local pkF = cur.maxFrameMs or 0
+                    if pkF > gcCycleMaxFrameMs then
+                        gcCycleMaxFrameMs = pkF
                     end
-                elseif deltaKB <= -2048 then
-                    cur.gcSweepCount = cur.gcSweepCount + 1
-                    cur.lastGcDropMB = math.abs(deltaKB) / 1024
-                    setPendingFlag(Stats.EVENT_GC_SWEEP)
-                    pushIncident("info", "gc_sweep", string.format("-%.1f MB collected (pk frame %.1f ms)", cur.lastGcDropMB, cur.maxFrameMs or 0))
-                    ns.FireCallback("GC_SWEEP", cur.lastGcDropMB, cur.maxFrameMs or 0)
+                else
+                    if gcCycleDropKB >= 4096 then
+                        local dropMB = gcCycleDropKB / 1024
+                        cur.gcSweepCount = cur.gcSweepCount + 1
+                        cur.lastGcDropMB = dropMB
+                        setPendingFlag(Stats.EVENT_GC_SWEEP)
+                        if dropMB >= 10.0 or gcCycleMaxFrameMs >= 25.0 then
+                            pushIncident("info", "gc_sweep", string.format("-%.1f MB collected (pk frame %.1f ms)", dropMB, gcCycleMaxFrameMs))
+                            ns.FireCallback("GC_SWEEP", dropMB, gcCycleMaxFrameMs)
+                        end
+                    end
+                    gcCycleDropKB = 0
+                    gcCycleMaxFrameMs = 0
+                    if deltaKB >= 0 then
+                        local rate = deltaKB / dt
+                        if cur.gcRateKBs <= 0 then
+                            cur.gcRateKBs = rate
+                        else
+                            cur.gcRateKBs = cur.gcRateKBs * 0.7 + rate * 0.3
+                        end
+                    end
                 end
+                lastLuaMemKB = cur.luaMemKB
+                lastLuaMemAt = now
             end
         end
-        lastLuaMemKB = cur.luaMemKB
-        lastLuaMemAt = now
     end
     local doFullCpu = cpuScanElapsed >= CPU_SCAN_INTERVAL
     sampleProfiler(cur, doFullCpu)
@@ -902,18 +941,11 @@ local function takeSample()
         local evFlags = pendingEventFlags
         pendingEventFlags = 0
 
-        if cur.fps > 0 then
-            Stats.history.fps:Push(cur.fps)
-        end
-        if cur.worldPing > 0 then
-            Stats.history.worldPing:Push(cur.worldPing)
-        end
-        if cur.homePing > 0 then
-            Stats.history.homePing:Push(cur.homePing)
-        end
-        if peakFrame > 0 then
-            Stats.history.frameMs:Push(peakFrame)
-        end
+        -- Push all HUD 60s history rings unconditionally in lockstep so event markers & timestamps align 1:1
+        Stats.history.fps:Push(cur.fps)
+        Stats.history.worldPing:Push(cur.worldPing)
+        Stats.history.homePing:Push(cur.homePing)
+        Stats.history.frameMs:Push(peakFrame)
         Stats.history.frameJitterMs:Push(cur.frameJitterMs or 0)
         Stats.history.bwIn:Push(cur.bwIn)
         Stats.history.bwOut:Push(cur.bwOut)
@@ -962,13 +994,15 @@ local function formatShortAge(sec)
 end
 
 local function seedAddonSpikeBaselines()
+    for k in pairs(prevAddonOver50) do prevAddonOver50[k] = nil end
+    for k in pairs(prevAddonOver100) do prevAddonOver100[k] = nil end
     local src = Stats.current.cpuAddonsAll or Stats.current.topCpuAddons or {}
     for i = 1, #src do
         local it = src[i]
         prevAddonOver50[it.name] = it.over50 or 0
         prevAddonOver100[it.name] = it.over100 or 0
     end
-    addonSpikesSeeded = true
+    addonSpikesSeeded = (#src > 0)
 end
 
 function Stats.ClearAlerts()
@@ -980,21 +1014,13 @@ function Stats.ClearAlerts()
     ns.FireCallback("STATS_UPDATED", Stats.current)
 end
 
-function Stats.GetHealthReport()
-    local cur = Stats.current
-    local probe = ns.probe and ns.probe.GetState() or nil
-    local lossPct = probe and probe.lossPct or 0
-    local spikes = Stats.GetTopSpikeAddons(3)
-    local topCulprit = spikes[1]
-    local env = Stats.environment or {}
-
-    -- Scan recent rolling 5-minute window so alerts auto-clear once gameplay is smooth again
+local function scanRecentIncidents(cur, buildAddonList)
     local nowEpoch = time()
     local recentFreezes, lastFreezeAge, lastFreezeMs = 0, nil, 0
     local recentStutters = 0
     local recentPingSpikes = 0
     local recentStalls = 0
-    local recentAddonMap = {}
+    local recentAddonMap = nil
 
     for i = #Stats.incidents, 1, -1 do
         local inc = Stats.incidents[i]
@@ -1015,6 +1041,7 @@ function Stats.GetHealthReport()
         elseif inc.kind == "bw_stall" then
             recentStalls = recentStalls + 1
         elseif inc.kind == "addon_spike" and inc.meta and inc.meta.addon then
+            if not recentAddonMap then recentAddonMap = {} end
             local name = inc.meta.addon
             local rec = recentAddonMap[name]
             if not rec then
@@ -1032,16 +1059,37 @@ function Stats.GetHealthReport()
         end
     end
 
-    local recentAddonList = {}
-    for _, rec in pairs(recentAddonMap) do
-        table.insert(recentAddonList, rec)
+    local recentCulprit = nil
+    local recentAddonList = nil
+    if recentAddonMap then
+        if buildAddonList then
+            recentAddonList = {}
+            for _, rec in pairs(recentAddonMap) do
+                table.insert(recentAddonList, rec)
+            end
+            table.sort(recentAddonList, cmpRecentAddonDesc)
+            recentCulprit = recentAddonList[1]
+        else
+            for _, rec in pairs(recentAddonMap) do
+                if not recentCulprit or cmpRecentAddonDesc(rec, recentCulprit) then
+                    recentCulprit = rec
+                end
+            end
+        end
     end
-    table.sort(recentAddonList, function(a, b)
-        if a.over100 ~= b.over100 then return a.over100 > b.over100 end
-        if a.over50 ~= b.over50 then return a.over50 > b.over50 end
-        return a.peakMs > b.peakMs
-    end)
-    local recentCulprit = recentAddonList[1]
+
+    return recentFreezes, lastFreezeAge, lastFreezeMs, recentStutters, recentPingSpikes, recentStalls, recentCulprit, recentAddonList
+end
+
+function Stats.GetHealthReport()
+    local cur = Stats.current
+    local probe = ns.probe and ns.probe.GetState() or nil
+    local lossPct = probe and probe.lossPct or 0
+    local spikes = cur.topSpikeAddons or {}
+    local topCulprit = spikes[1]
+    local env = Stats.environment or {}
+
+    local recentFreezes, lastFreezeAge, _, recentStutters, recentPingSpikes, recentStalls, recentCulprit = scanRecentIncidents(cur, false)
 
     -- 1. Rendering & Pacing
     local rStatus, rBadge, rSecondary = "good", "OK", string.format("1%%L %.0f | %d frz %d stut (5m)", cur.fps1Low, recentFreezes, recentStutters)
@@ -1122,110 +1170,6 @@ function Stats.GetHealthReport()
         mSecondary = gcRate >= 400 and string.format("High churn (+%.0f KB/s)", gcRate) or string.format("Elevated heap (%.0f MB)", memMB)
     end
 
-    -- Structured tooltip lines for clean aligned rendering across all 4 subsystems
-    local rsNum = tonumber(env.renderScale)
-    local scaleStr = rsNum and string.format("%d%%", math.floor(rsNum * 100 + 0.5)) or "100%"
-    local vsyncStr = env.vsync == "1" and "On" or (env.vsync == "0" and "Off" or "?")
-    local rLines = {
-        { label = "FPS / 1% Low", value = string.format("%.1f / %.1f fps", cur.fps, cur.fps1Low), tone = rStatus == "bad" and "bad" or (rStatus == "warn" and "warn" or "good") },
-        { label = "Foreground Min", value = cur.fgFpsMin and string.format("%.0f fps", cur.fgFpsMin) or "--" },
-        { label = "Frame Time (avg / p99 / pk)", value = string.format("%.1f / %.1f / %.1f ms", cur.avgFrameMs, cur.p99FrameMs, cur.maxFrameMs) },
-        { label = "Frame Jitter", value = string.format("±%.2f ms", cur.frameJitterMs or 0), tone = (cur.frameJitterMs or 0) >= 4.0 and "warn" or nil },
-        { section = "Display & Context" },
-        { label = "Caps & VSync", value = string.format("FG %s | BG %s | VSync %s", tostring(env.maxFPS or "0"), tostring(env.maxFPSBk or "0"), vsyncStr) },
-        { label = "Graphics", value = string.format("%s | %s (%s)", tostring(env.gxApi or "?"), tostring(env.physicalRes or "?"), scaleStr) },
-        { label = "Zone / State", value = string.format("%s (%s)", tostring(cur.zone ~= "" and cur.zone or "?"), cur.inCombat and "Combat" or "Idle") },
-        { section = "Incidents (Last 5m / Session)" },
-        { label = "Freezes (>=250ms)", value = string.format("%d / %d", recentFreezes, cur.freezeCount), tone = recentFreezes > 0 and "bad" or nil },
-        { label = "Stutters (>=100ms)", value = string.format("%d / %d", recentStutters, cur.stutterCount), tone = recentStutters >= 3 and "warn" or nil },
-        { note = "Alerts auto-clear after 5m without new spikes (or click Clear)." },
-    }
-    if lastFreezeAge then
-        table.insert(rLines, #rLines, { label = "Last Freeze", value = string.format("%.0f ms (%s)", lastFreezeMs, formatShortAge(lastFreezeAge)), tone = "bad" })
-    end
-
-    local nagleStr = env.disableServerNagle == "1" and "Off" or (env.disableServerNagle == "0" and "On" or "?")
-    local nLines = {
-        { label = "Home / World Ping", value = string.format("%d / %d ms", cur.homePing, cur.worldPing), tone = cur.worldPing >= 180 and "bad" or (cur.worldPing >= 110 and "warn" or "good") },
-        { label = "World Baseline / Delta", value = string.format("%s ms (%+d ms W-H)", cur.worldBaseline and string.format("%.0f", cur.worldBaseline) or "--", netDiv), tone = netDiv >= 80 and "warn" or nil },
-        { label = "Jitter (World / Home)", value = string.format("±%.1f / ±%.1f ms", cur.worldJitter, cur.homeJitter) },
-        { label = "Bandwidth (In / Out)", value = string.format("%.1f / %.1f KB/s", cur.bwIn, cur.bwOut) },
-        { label = "Net Health (Passive)", value = string.format("%.1f%% [%s]", lossPct, probe and probe.health or "Good"), tone = lossPct >= 5.0 and "bad" or (lossPct >= 1.0 and "warn" or "good") },
-        { section = "Connection & CVars" },
-        { label = "Protocol (Home / World)", value = string.format("%s / %s", tostring(cur.homeIpType or "?"), tostring(cur.worldIpType or "?")) },
-        { label = "Nagle / Spell Queue", value = string.format("Nagle %s | SQW %s ms", nagleStr, tostring(env.spellQueueWindow or "?")) },
-        { section = "Incidents (Last 5m / Session)" },
-        { label = "Ping Spikes", value = string.format("%d / %d", recentPingSpikes, cur.pingSpikeCount), tone = recentPingSpikes > 0 and "warn" or nil },
-        { label = "Socket Stalls", value = string.format("%d / %d", recentStalls, cur.bwStallTicks), tone = recentStalls >= 2 and "bad" or nil },
-        { note = "Alerts auto-clear after 5m without new spikes (or click Clear)." },
-    }
-
-    local aLines = {
-        { label = "Addons (Now / Sess / Pk)", value = cur.profilerEnabled and string.format("%.2f / %.2f / %.1f ms", cpuMs, cur.sessionCpuMs or 0, cur.peakCpuMs or 0) or "n/a", tone = cpuMs >= 8.0 and "bad" or (cpuMs >= 3.0 and "warn" or "good") },
-        { label = "Game App (Now / Sess / Pk)", value = cur.appCpuMs and string.format("%.1f / %.1f / %.1f ms", cur.appCpuMs, cur.appSessionCpuMs or 0, cur.appPeakCpuMs or 0) or "n/a" },
-        { label = "PerfScope Self / AddOns", value = string.format("%.3f ms  (%s/%s loaded)", cur.selfCpuMs or 0, tostring(env.loadedAddOns or "?"), tostring(env.totalAddOns or "?")) },
-        { section = "Recent Spikes (Last 5m)" },
-    }
-    if #recentAddonList > 0 then
-        for i = 1, math.min(3, #recentAddonList) do
-            local rc = recentAddonList[i]
-            table.insert(aLines, {
-                label = "  " .. rc.name,
-                value = string.format("%dx>100 / %dx>50 (%s)", rc.over100, rc.over50, formatShortAge(rc.age)),
-                tone = rc.over100 > 0 and "bad" or "warn",
-            })
-        end
-    else
-        table.insert(aLines, { label = "  Status", value = "None (all addons smooth)", tone = "good" })
-    end
-    table.insert(aLines, { section = "Top Spike Offenders (Since Reload)" })
-    if #spikes > 0 then
-        for i = 1, math.min(3, #spikes) do
-            local sp = spikes[i]
-            table.insert(aLines, {
-                label = "  " .. sp.name,
-                value = string.format("pk %.1fms (10/50/100: %d/%d/%d)", sp.peakMs or 0, sp.over10 or 0, sp.over50 or 0, sp.over100 or 0),
-                tone = (sp.over100 or 0) > 0 and "bad" or ((sp.over50 or 0) > 0 and "warn" or nil),
-            })
-        end
-    else
-        table.insert(aLines, { label = "  Status", value = "No frame spikes recorded", tone = "good" })
-    end
-    local topCpu = cur.topCpuAddons or {}
-    if #topCpu > 0 then
-        table.insert(aLines, { section = "Top CPU Addons (Recent / Session)" })
-        for i = 1, math.min(3, #topCpu) do
-            local it = topCpu[i]
-            table.insert(aLines, {
-                label = "  " .. it.name,
-                value = string.format("%.2f / %.2f ms (pk %.1f)", it.ms or 0, it.sessionMs or 0, it.peakMs or 0),
-            })
-        end
-    end
-    table.insert(aLines, { note = "Alerts auto-clear after 5m without new spikes (or click Clear)." })
-
-    local peakMemMB = math.max(memMB, cur.peakLuaMemMB or 0)
-    local mLines = {
-        { label = "UI Lua Heap (Now / Peak)", value = string.format("%.1f / %.1f MB", memMB, peakMemMB), tone = memMB >= 750 and "bad" or (memMB >= 400 and "warn" or "good") },
-        { label = "Addon Memory (Last Scan)", value = (cur.addonMemKB and cur.addonMemKB > 0) and string.format("%.1f MB (self %.1f KB)", cur.addonMemKB / 1024, cur.selfMemKB or 0) or "Not scanned (open Top Addons)" },
-        { label = "Allocation Churn", value = string.format("+%.1f KB/s", gcRate), tone = gcRate >= 1500 and "bad" or (gcRate >= 400 and "warn" or "good") },
-        { label = "Major GC Sweeps (>2MB)", value = string.format("%d (last -%.1f MB)", cur.gcSweepCount or 0, cur.lastGcDropMB or 0) },
-    }
-    local topMem = cur.topMemAddons or {}
-    if #topMem > 0 then
-        table.insert(mLines, { section = "Top Memory Addons (Last Scan)" })
-        for i = 1, math.min(3, #topMem) do
-            local it = topMem[i]
-            table.insert(mLines, {
-                label = "  " .. it.name,
-                value = string.format("%.1f MB", (it.kb or 0) / 1024),
-            })
-        end
-    end
-    table.insert(mLines, { section = "Thresholds" })
-    table.insert(mLines, { label = "Warn / Issue Heap", value = "400 MB / 750 MB" })
-    table.insert(mLines, { label = "Warn / Issue Churn", value = "400 / 1500 KB/s" })
-
     return {
         rendering = {
             title = "RENDERING",
@@ -1233,7 +1177,6 @@ function Stats.GetHealthReport()
             badge = rBadge,
             primary = string.format("%.0f FPS  ±%.1fms", cur.fps, cur.frameJitterMs or 0),
             secondary = rSecondary,
-            tooltipLines = rLines,
         },
         network = {
             title = "NETWORK",
@@ -1241,7 +1184,6 @@ function Stats.GetHealthReport()
             badge = nBadge,
             primary = cur.worldPing > 0 and string.format("%dms  %.1f%%", cur.worldPing, lossPct) or "--ms  0.0%",
             secondary = nSecondary,
-            tooltipLines = nLines,
         },
         addons = {
             title = "ADDONS CPU",
@@ -1249,7 +1191,6 @@ function Stats.GetHealthReport()
             badge = aBadge,
             primary = cur.profilerEnabled and string.format("%.2fms  App %.1f", cpuMs, cur.appCpuMs or 0) or "n/a",
             secondary = aSecondary,
-            tooltipLines = aLines,
         },
         memory = {
             title = "UI LUA / GC",
@@ -1257,9 +1198,133 @@ function Stats.GetHealthReport()
             badge = mBadge,
             primary = string.format("%.1f MB", memMB),
             secondary = mSecondary,
-            tooltipLines = mLines,
         },
     }
+end
+
+-- Lazily build structured tooltip rows only when a health card is actually hovered.
+function Stats.GetHealthTooltipLines(key, statusKey)
+    local cur = Stats.current
+    local env = Stats.environment or {}
+    local probe = ns.probe and ns.probe.GetState() or nil
+    local lossPct = probe and probe.lossPct or 0
+
+    if key == "rendering" then
+        local recentFreezes, lastFreezeAge, lastFreezeMs, recentStutters = scanRecentIncidents(cur, false)
+        local rsNum = tonumber(env.renderScale)
+        local scaleStr = rsNum and string.format("%d%%", math.floor(rsNum * 100 + 0.5)) or "100%"
+        local vsyncStr = env.vsync == "1" and "On" or (env.vsync == "0" and "Off" or "?")
+        local rLines = {
+            { label = "FPS / 1% Low", value = string.format("%.1f / %.1f fps", cur.fps, cur.fps1Low), tone = statusKey == "bad" and "bad" or (statusKey == "warn" and "warn" or "good") },
+            { label = "Foreground Min", value = cur.fgFpsMin and string.format("%.0f fps", cur.fgFpsMin) or "--" },
+            { label = "Frame Time (avg / p99 / pk)", value = string.format("%.1f / %.1f / %.1f ms", cur.avgFrameMs, cur.p99FrameMs, cur.maxFrameMs) },
+            { label = "Frame Jitter", value = string.format("±%.2f ms", cur.frameJitterMs or 0), tone = (cur.frameJitterMs or 0) >= 4.0 and "warn" or nil },
+            { section = "Display & Context" },
+            { label = "Caps & VSync", value = string.format("FG %s | BG %s | VSync %s", tostring(env.maxFPS or "0"), tostring(env.maxFPSBk or "0"), vsyncStr) },
+            { label = "Graphics", value = string.format("%s | %s (%s)", tostring(env.gxApi or "?"), tostring(env.physicalRes or "?"), scaleStr) },
+            { label = "Zone / State", value = string.format("%s (%s)", tostring(cur.zone ~= "" and cur.zone or "?"), cur.inCombat and "Combat" or "Idle") },
+            { section = "Incidents (Last 5m / Session)" },
+            { label = "Freezes (>=250ms)", value = string.format("%d / %d", recentFreezes, cur.freezeCount), tone = recentFreezes > 0 and "bad" or nil },
+            { label = "Stutters (>=100ms)", value = string.format("%d / %d", recentStutters, cur.stutterCount), tone = recentStutters >= 3 and "warn" or nil },
+            { note = "Alerts auto-clear after 5m without new spikes (or click Clear)." },
+        }
+        if lastFreezeAge then
+            table.insert(rLines, #rLines, { label = "Last Freeze", value = string.format("%.0f ms (%s)", lastFreezeMs, formatShortAge(lastFreezeAge)), tone = "bad" })
+        end
+        return rLines
+    elseif key == "network" then
+        local _, _, _, _, recentPingSpikes, recentStalls = scanRecentIncidents(cur, false)
+        local netDiv = (cur.worldPing > 0 and cur.homePing > 0) and (cur.worldPing - cur.homePing) or 0
+        local nagleStr = env.disableServerNagle == "1" and "Off" or (env.disableServerNagle == "0" and "On" or "?")
+        return {
+            { label = "Home / World Ping", value = string.format("%d / %d ms", cur.homePing, cur.worldPing), tone = cur.worldPing >= 180 and "bad" or (cur.worldPing >= 110 and "warn" or "good") },
+            { label = "World Baseline / Delta", value = string.format("%s ms (%+d ms W-H)", cur.worldBaseline and string.format("%.0f", cur.worldBaseline) or "--", netDiv), tone = netDiv >= 80 and "warn" or nil },
+            { label = "Jitter (World / Home)", value = string.format("±%.1f / ±%.1f ms", cur.worldJitter, cur.homeJitter) },
+            { label = "Bandwidth (In / Out)", value = string.format("%.1f / %.1f KB/s", cur.bwIn, cur.bwOut) },
+            { label = "Net Health (Passive)", value = string.format("%.1f%% [%s]", lossPct, probe and probe.health or "Good"), tone = lossPct >= 5.0 and "bad" or (lossPct >= 1.0 and "warn" or "good") },
+            { section = "Connection & CVars" },
+            { label = "Protocol (Home / World)", value = string.format("%s / %s", tostring(cur.homeIpType or "?"), tostring(cur.worldIpType or "?")) },
+            { label = "Nagle / Spell Queue", value = string.format("Nagle %s | SQW %s ms", nagleStr, tostring(env.spellQueueWindow or "?")) },
+            { section = "Incidents (Last 5m / Session)" },
+            { label = "Ping Spikes", value = string.format("%d / %d", recentPingSpikes, cur.pingSpikeCount), tone = recentPingSpikes > 0 and "warn" or nil },
+            { label = "Socket Stalls", value = string.format("%d / %d", recentStalls, cur.bwStallTicks), tone = recentStalls >= 2 and "bad" or nil },
+            { note = "Alerts auto-clear after 5m without new spikes (or click Clear)." },
+        }
+    elseif key == "addons" then
+        local _, _, _, _, _, _, _, recentAddonList = scanRecentIncidents(cur, true)
+        local cpuMs = cur.overallCpuMs or 0
+        local spikes = cur.topSpikeAddons or {}
+        local aLines = {
+            { label = "Addons (Now / Sess / Pk)", value = cur.profilerEnabled and string.format("%.2f / %.2f / %.1f ms", cpuMs, cur.sessionCpuMs or 0, cur.peakCpuMs or 0) or "n/a", tone = cpuMs >= 8.0 and "bad" or (cpuMs >= 3.0 and "warn" or "good") },
+            { label = "Game App (Now / Sess / Pk)", value = cur.appCpuMs and string.format("%.1f / %.1f / %.1f ms", cur.appCpuMs, cur.appSessionCpuMs or 0, cur.appPeakCpuMs or 0) or "n/a" },
+            { label = "PerfScope Self / AddOns", value = string.format("%.3f ms  (%s/%s loaded)", cur.selfCpuMs or 0, tostring(env.loadedAddOns or "?"), tostring(env.totalAddOns or "?")) },
+            { section = "Recent Spikes (Last 5m)" },
+        }
+        if recentAddonList and #recentAddonList > 0 then
+            for i = 1, math.min(3, #recentAddonList) do
+                local rc = recentAddonList[i]
+                table.insert(aLines, {
+                    label = "  " .. rc.name,
+                    value = string.format("%dx>100 / %dx>50 (%s)", rc.over100, rc.over50, formatShortAge(rc.age)),
+                    tone = rc.over100 > 0 and "bad" or "warn",
+                })
+            end
+        else
+            table.insert(aLines, { label = "  Status", value = "None (all addons smooth)", tone = "good" })
+        end
+        table.insert(aLines, { section = "Top Spike Offenders (Since Reload)" })
+        if #spikes > 0 then
+            for i = 1, math.min(3, #spikes) do
+                local sp = spikes[i]
+                table.insert(aLines, {
+                    label = "  " .. sp.name,
+                    value = string.format("pk %.1fms (10/50/100: %d/%d/%d)", sp.peakMs or 0, sp.over10 or 0, sp.over50 or 0, sp.over100 or 0),
+                    tone = (sp.over100 or 0) > 0 and "bad" or ((sp.over50 or 0) > 0 and "warn" or nil),
+                })
+            end
+        else
+            table.insert(aLines, { label = "  Status", value = "No frame spikes recorded", tone = "good" })
+        end
+        local topCpu = cur.topCpuAddons or {}
+        if #topCpu > 0 then
+            table.insert(aLines, { section = "Top CPU Addons (Recent / Session)" })
+            for i = 1, math.min(3, #topCpu) do
+                local it = topCpu[i]
+                table.insert(aLines, {
+                    label = "  " .. it.name,
+                    value = string.format("%.2f / %.2f ms (pk %.1f)", it.ms or 0, it.sessionMs or 0, it.peakMs or 0),
+                })
+            end
+        end
+        table.insert(aLines, { note = "Alerts auto-clear after 5m without new spikes (or click Clear)." })
+        return aLines
+    elseif key == "memory" then
+        local memMB = (cur.luaMemKB or 0) / 1024
+        local gcRate = cur.gcRateKBs or 0
+        local peakMemMB = math.max(memMB, cur.peakLuaMemMB or 0)
+        local mLines = {
+            { label = "UI Lua Heap (Now / Peak)", value = string.format("%.1f / %.1f MB", memMB, peakMemMB), tone = memMB >= 750 and "bad" or (memMB >= 400 and "warn" or "good") },
+            { label = "Addon Memory (Last Scan)", value = (cur.addonMemKB and cur.addonMemKB > 0) and string.format("%.1f MB (self %.1f KB)", cur.addonMemKB / 1024, cur.selfMemKB or 0) or "Not scanned (open Top Addons)" },
+            { label = "Allocation Churn", value = string.format("+%.1f KB/s", gcRate), tone = gcRate >= 1500 and "bad" or (gcRate >= 400 and "warn" or "good") },
+            { label = "Major GC Sweeps (>2MB)", value = string.format("%d (last -%.1f MB)", cur.gcSweepCount or 0, cur.lastGcDropMB or 0) },
+        }
+        local topMem = cur.topMemAddons or {}
+        if #topMem > 0 then
+            table.insert(mLines, { section = "Top Memory Addons (Last Scan)" })
+            for i = 1, math.min(3, #topMem) do
+                local it = topMem[i]
+                table.insert(mLines, {
+                    label = "  " .. it.name,
+                    value = string.format("%.1f MB", (it.kb or 0) / 1024),
+                })
+            end
+        end
+        table.insert(mLines, { section = "Thresholds" })
+        table.insert(mLines, { label = "Warn / Issue Heap", value = "400 MB / 750 MB" })
+        table.insert(mLines, { label = "Warn / Issue Churn", value = "400 / 1500 KB/s" })
+        return mLines
+    end
+    return nil
 end
 
 local function resizeRing(oldRing, newCap)
@@ -1311,6 +1376,8 @@ function Stats.ResetCounters()
     lastHomePing = nil
     lastLuaMemKB = nil
     lastLuaMemAt = nil
+    gcCycleDropKB = 0
+    gcCycleMaxFrameMs = 0
     pendingEventFlags = 0
     sessionStartedAt = time()
     Stats.incidents = {}
@@ -1373,6 +1440,11 @@ tickerFrame:SetScript("OnUpdate", function(_, elapsed)
     end
 end)
 
+local function suppressFreezesForLoadingStart()
+    ignoreFreezeUntil = GetTime() + 60.0
+    windowMaxFrameMs = 0
+end
+
 local function suppressFreezesForLoading()
     ignoreFreezeUntil = GetTime() + LOADING_GRACE_SECONDS
     windowMaxFrameMs = 0
@@ -1380,11 +1452,11 @@ end
 
 ns.RegisterWoWEvent("PLAYER_ENTERING_WORLD", function()
     suppressFreezesForLoading()
-    if not Stats.environment.realm then
+    if not Stats.environment.clientVersion then
         Stats.CaptureEnvironment()
     end
 end)
-ns.RegisterWoWEvent("LOADING_SCREEN_ENABLED", suppressFreezesForLoading)
+ns.RegisterWoWEvent("LOADING_SCREEN_ENABLED", suppressFreezesForLoadingStart)
 ns.RegisterWoWEvent("LOADING_SCREEN_DISABLED", suppressFreezesForLoading)
 
 ns.RegisterCallback("ADDON_INITIALIZED", function()

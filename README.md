@@ -45,7 +45,7 @@ Use `/perfscope` (or `/ps`), click **PerfScope** in the minimap Addon Compartmen
 - `/perfscope show | hide | toggle` — Show or hide the HUD
 - `/perfscope lock | unlock` — Lock or unlock window dragging
 - `/perfscope scale <0.6-2.0>` — Scale the HUD
-- `/perfscope poll <0.25-10>` — Set sampling interval in seconds (default `1.0`)
+- `/perfscope poll <0.1-10>` — Set sampling interval in seconds (default `1.0`)
 - `/perfscope history <60-3600>` — Set Diagnostics live history sample count (default `300`)
 - `/perfscope hidegraph <graph>` / `/perfscope showgraph <graph>` — Toggle `fps`, `ping`, `loss`, `frametime`, `bandwidth`, `cpu`, `memory` (or click the pills directly on the HUD)
 - `/perfscope probe status | reset` — View passive network health stats or reset loss counters

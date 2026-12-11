@@ -98,6 +98,9 @@ function Kit.CreateButton(parent, width, height, label, onClick, tooltipText)
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:ClearLines()
             GameTooltip:AddLine(self.tooltipText, 0.9, 0.95, 1.0)
+            if self.tooltipSubText then
+                GameTooltip:AddLine(self.tooltipSubText, 0.65, 0.74, 0.84, true)
+            end
             GameTooltip:Show()
         end
     end)
@@ -107,6 +110,11 @@ function Kit.CreateButton(parent, width, height, label, onClick, tooltipText)
         else
             Kit.ApplyFlatBackdrop(self, Kit.COLORS.btnBg, Kit.COLORS.cardBorder)
         end
+        if GameTooltip:IsOwned(self) then
+            GameTooltip:Hide()
+        end
+    end)
+    btn:SetScript("OnHide", function(self)
         if GameTooltip:IsOwned(self) then
             GameTooltip:Hide()
         end
@@ -716,29 +724,73 @@ local function updateEventTick(tick, flags)
     end
 end
 
+local function setTextCached(fs, text)
+    if fs._lastText ~= text then
+        fs._lastText = text
+        fs:SetText(text)
+    end
+end
+
+local function setColorCached(tex, r, g, b, a)
+    if tex._cr ~= r or tex._cg ~= g or tex._cb ~= b or tex._ca ~= a then
+        tex._cr, tex._cg, tex._cb, tex._ca = r, g, b, a
+        tex:SetColorTexture(r, g, b, a)
+    end
+end
+
+local function setTextColorCached(fs, r, g, b)
+    if fs._tr ~= r or fs._tg ~= g or fs._tb ~= b then
+        fs._tr, fs._tg, fs._tb = r, g, b
+        fs:SetTextColor(r, g, b)
+    end
+end
+
 function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing, ctx, eventRing)
     local dbg = ns.db and ns.db.debug
     local t0 = dbg and ns.DebugNowMs() or nil
 
     local cols = chart.numCols
     local count = ring.count
+    local cap = ring.capacity
+    local base = ring.head - count
+    local rVals = ring.values
     local fgMax = 0
     local bgMax = 0
     local observedMin = nil
     local latest = 0
 
+    local ignoreZero = chart.ignoreZeroMin and true or false
     for i = 1, count do
-        local v = ring:Get(i) or 0
+        local slot = base + i
+        if slot <= 0 then slot = slot + cap end
+        local v = rVals[slot] or 0
         if v > fgMax then fgMax = v end
-        if observedMin == nil or v < observedMin then observedMin = v end
+        if (not ignoreZero or v > 0) and (observedMin == nil or v < observedMin) then
+            observedMin = v
+        end
         if i == count then latest = v end
     end
 
+    local bgVals, bgCount, bgCap, bgBase = nil, 0, 1, 0
     if bgRing then
-        for i = 1, bgRing.count do
-            local bv = bgRing:Get(i) or 0
+        bgVals = bgRing.values
+        bgCount = bgRing.count
+        bgCap = bgRing.capacity
+        bgBase = bgRing.head - bgCount
+        for i = 1, bgCount do
+            local bslot = bgBase + i
+            if bslot <= 0 then bslot = bslot + bgCap end
+            local bv = bgVals[bslot] or 0
             if bv > bgMax then bgMax = bv end
         end
+    end
+
+    local evVals, evCount, evCap, evBase = nil, 0, 1, 0
+    if eventRing and eventRing.count > 0 then
+        evVals = eventRing.values
+        evCount = eventRing.count
+        evCap = eventRing.capacity
+        evBase = eventRing.head - evCount
     end
 
     local observedMax = math.max(fgMax, bgMax)
@@ -749,10 +801,10 @@ function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing, ct
         chart.midLbl:SetText(Kit.FormatAxisTick(ceiling / 2))
     end
 
-    if count > 0 and summaryFmt then
-        chart.summary:SetText(summaryFmt(observedMin or 0, latest, fgMax, bgMax, ctx))
+    if count > 0 and summaryFmt and (not ignoreZero or observedMin ~= nil) then
+        setTextCached(chart.summary, summaryFmt(observedMin or 0, latest, fgMax, bgMax, ctx))
     else
-        chart.summary:SetText("--")
+        setTextCached(chart.summary, "--")
     end
 
     local maxH = chart.plotH - 2
@@ -763,14 +815,16 @@ function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing, ct
 
     for i = 1, cols do
         local fill = chart.fills[i]
-        local cap = chart.caps[i]
+        local capTex = chart.caps[i]
         local bgFill = chart.bgFills and chart.bgFills[i] or nil
-        local bgCap = chart.bgCaps and chart.bgCaps[i] or nil
+        local bgCapTex = chart.bgCaps and chart.bgCaps[i] or nil
         local evTick = chart.eventTicks and chart.eventTicks[i] or nil
         local idx = i - offset
 
         if idx >= 1 and idx <= count then
-            local v = ring:Get(idx) or 0
+            local slot = base + idx
+            if slot <= 0 then slot = slot + cap end
+            local v = rVals[slot] or 0
             local r, g, b = colorFn(v)
             chart._colHasData[i] = true
             chart._colVals[i] = v
@@ -781,11 +835,11 @@ function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing, ct
                 local ratio = math.min(1, v / ceiling)
                 local h = math.max(2, math.floor(ratio * maxH + 0.5))
                 local c1 = updateBarTexture(fill, h, r, g, b, 0.30)
-                local c2 = updateBarTexture(cap, h < 2 and h or 2, r, g, b, 0.98)
+                local c2 = updateBarTexture(capTex, h < 2 and h or 2, r, g, b, 0.98)
                 colChanged = c1 or c2
             else
                 local c1 = updateBarTexture(fill, 1, r, g, b, 0.20)
-                local c2 = updateBarTexture(cap, 1, r, g, b, 0.70)
+                local c2 = updateBarTexture(capTex, 1, r, g, b, 0.70)
                 colChanged = c1 or c2
             end
             if colChanged then
@@ -794,8 +848,10 @@ function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing, ct
                 barsSkipped = barsSkipped + 1
             end
 
-            if bgFill and bgCap and bgRing and idx <= bgRing.count then
-                local bv = bgRing:Get(idx) or 0
+            if bgFill and bgCapTex and bgVals and idx <= bgCount then
+                local bslot = bgBase + idx
+                if bslot <= 0 then bslot = bslot + bgCap end
+                local bv = bgVals[bslot] or 0
                 chart._colBgVals[i] = bv
                 if bv > 0 then
                     local bRatio = math.min(1, bv / ceiling)
@@ -811,31 +867,33 @@ function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing, ct
                         bgFill._shown = true
                         bc = true
                     end
-                    if not bgCap._shown then
-                        bgCap:Show()
-                        bgCap._shown = true
+                    if not bgCapTex._shown then
+                        bgCapTex:Show()
+                        bgCapTex._shown = true
                         bc = true
                     end
                     if bc then barsUpdated = barsUpdated + 1 else barsSkipped = barsSkipped + 1 end
                 else
                     local bc1 = hideBarTexture(bgFill)
-                    local bc2 = hideBarTexture(bgCap)
+                    local bc2 = hideBarTexture(bgCapTex)
                     if bc1 or bc2 then barsUpdated = barsUpdated + 1 else barsSkipped = barsSkipped + 1 end
                 end
-            elseif bgFill and bgCap then
+            elseif bgFill and bgCapTex then
                 chart._colBgVals[i] = nil
                 local bc1 = hideBarTexture(bgFill)
-                local bc2 = hideBarTexture(bgCap)
+                local bc2 = hideBarTexture(bgCapTex)
                 if bc1 or bc2 then barsUpdated = barsUpdated + 1 else barsSkipped = barsSkipped + 1 end
             else
                 chart._colBgVals[i] = nil
             end
 
             local evFlag = 0
-            if eventRing and eventRing.count > 0 then
-                local evIdx = eventRing.count - (count - idx)
-                if evIdx >= 1 and evIdx <= eventRing.count then
-                    evFlag = eventRing:Get(evIdx) or 0
+            if evVals then
+                local evIdx = evCount - (count - idx)
+                if evIdx >= 1 and evIdx <= evCount then
+                    local eslot = evBase + evIdx
+                    if eslot <= 0 then eslot = eslot + evCap end
+                    evFlag = evVals[eslot] or 0
                 end
             end
             chart._colFlags[i] = evFlag
@@ -848,11 +906,11 @@ function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing, ct
             chart._colTimeLabels[i] = nil
             updateEventTick(evTick, 0)
             local c1 = hideBarTexture(fill)
-            local c2 = hideBarTexture(cap)
+            local c2 = hideBarTexture(capTex)
             if c1 or c2 then barsUpdated = barsUpdated + 1 else barsSkipped = barsSkipped + 1 end
-            if bgFill and bgCap then
+            if bgFill and bgCapTex then
                 local bc1 = hideBarTexture(bgFill)
-                local bc2 = hideBarTexture(bgCap)
+                local bc2 = hideBarTexture(bgCapTex)
                 if bc1 or bc2 then barsUpdated = barsUpdated + 1 else barsSkipped = barsSkipped + 1 end
             end
         end
@@ -1273,7 +1331,27 @@ function UI.ApplyLayout()
         pinTopLeft(true)
     end
 
-    mainFrame:SetScale(ns.db.scale or 1.0)
+    local oldScale = mainFrame:GetScale() or 1.0
+    local newScale = ns.db.scale or 1.0
+    if math.abs(newScale - oldScale) > 0.0001 and newScale > 0 then
+        local pt, relTo, relPt, ox, oy = mainFrame:GetPoint(1)
+        mainFrame:SetScale(newScale)
+        if pt == "TOPLEFT" and ox and oy then
+            local ratio = oldScale / newScale
+            local nx = math.floor(ox * ratio + 0.5)
+            local ny = math.floor(oy * ratio + 0.5)
+            mainFrame:ClearAllPoints()
+            mainFrame:SetPoint("TOPLEFT", relTo or UIParent, relPt or "TOPLEFT", nx, ny)
+            if ns.db.position then
+                ns.db.position.point = "TOPLEFT"
+                ns.db.position.relativePoint = relPt or "TOPLEFT"
+                ns.db.position.x = nx
+                ns.db.position.y = ny
+            end
+        end
+    else
+        mainFrame:SetScale(newScale)
+    end
     local alpha = ns.db.bgAlpha
     if alpha == nil then alpha = 0.84 end
     Kit.ApplyFlatBackdrop(mainFrame, Kit.COLORS.bg, Kit.COLORS.border, alpha)
@@ -1381,6 +1459,7 @@ function UI.ApplyPosition()
     if not mainFrame or not ns.db or not ns.db.position then
         return
     end
+    mainFrame:SetScale(ns.db.scale or 1.0)
     local pos = ns.db.position
     mainFrame:ClearAllPoints()
     mainFrame:SetPoint(pos.point or "TOPLEFT", UIParent, pos.relativePoint or "TOPLEFT", pos.x or 24, pos.y or -120)
@@ -1460,70 +1539,70 @@ function UI.Refresh(cur)
     -- KPI 1: FPS
     do
         local r, g, b = Kit.FpsColor(cur.fps)
-        cards.fps.accent:SetColorTexture(r, g, b, 0.95)
-        cards.fps.mainVal:SetText(string.format("%.0f", cur.fps))
-        cards.fps.mainVal:SetTextColor(r, g, b)
-        cards.fps.topRight:SetText(string.format("1%%L %.0f", cur.fps1Low))
+        setColorCached(cards.fps.accent, r, g, b, 0.95)
+        setTextCached(cards.fps.mainVal, string.format("%.0f", cur.fps))
+        setTextColorCached(cards.fps.mainVal, r, g, b)
+        setTextCached(cards.fps.topRight, string.format("1%%L %.0f", cur.fps1Low))
         local avgMs = cur.avgFrameMs > 0 and cur.avgFrameMs or (cur.fps > 0 and (1000 / cur.fps) or cur.frameMs)
-        cards.fps.subVal:SetText(string.format("%.1f ms", avgMs))
+        setTextCached(cards.fps.subVal, string.format("%.1f ms", avgMs))
     end
 
     -- KPI 2: Ping
     do
         if cur.worldPing > 0 then
             local r, g, b = Kit.PingColor(cur.worldPing)
-            cards.ping.accent:SetColorTexture(r, g, b, 0.95)
-            cards.ping.mainVal:SetText(string.format("%d ms", cur.worldPing))
-            cards.ping.mainVal:SetTextColor(r, g, b)
-            cards.ping.topRight:SetText(string.format("±%.0f ms", cur.worldJitter))
-            cards.ping.subVal:SetText(cur.homePing > 0 and string.format("H:%d", cur.homePing) or "H:--")
+            setColorCached(cards.ping.accent, r, g, b, 0.95)
+            setTextCached(cards.ping.mainVal, string.format("%d ms", cur.worldPing))
+            setTextColorCached(cards.ping.mainVal, r, g, b)
+            setTextCached(cards.ping.topRight, string.format("±%.0f ms", cur.worldJitter))
+            setTextCached(cards.ping.subVal, cur.homePing > 0 and string.format("H:%d", cur.homePing) or "H:--")
         else
-            cards.ping.accent:SetColorTexture(Kit.COLORS.muted[1], Kit.COLORS.muted[2], Kit.COLORS.muted[3], 0.75)
-            cards.ping.mainVal:SetText("--")
-            cards.ping.mainVal:SetTextColor(Kit.COLORS.muted[1], Kit.COLORS.muted[2], Kit.COLORS.muted[3])
-            cards.ping.topRight:SetText("")
-            cards.ping.subVal:SetText(cur.homePing > 0 and string.format("H:%d", cur.homePing) or "H:--")
+            setColorCached(cards.ping.accent, Kit.COLORS.muted[1], Kit.COLORS.muted[2], Kit.COLORS.muted[3], 0.75)
+            setTextCached(cards.ping.mainVal, "--")
+            setTextColorCached(cards.ping.mainVal, Kit.COLORS.muted[1], Kit.COLORS.muted[2], Kit.COLORS.muted[3])
+            setTextCached(cards.ping.topRight, "")
+            setTextCached(cards.ping.subVal, cur.homePing > 0 and string.format("H:%d", cur.homePing) or "H:--")
         end
     end
 
     -- KPI 3: Net Health / Loss
     do
         local r, g, b = Kit.LossColor(lossPct)
-        cards.net.accent:SetColorTexture(r, g, b, 0.95)
-        cards.net.mainVal:SetText(string.format("%.1f%%", lossPct))
-        cards.net.mainVal:SetTextColor(r, g, b)
-        cards.net.topRight:SetText(cur.worldIpType ~= "?" and cur.worldIpType or "")
-        cards.net.subVal:SetText(health)
+        setColorCached(cards.net.accent, r, g, b, 0.95)
+        setTextCached(cards.net.mainVal, string.format("%.1f%%", lossPct))
+        setTextColorCached(cards.net.mainVal, r, g, b)
+        setTextCached(cards.net.topRight, cur.worldIpType ~= "?" and cur.worldIpType or "")
+        setTextCached(cards.net.subVal, health)
     end
 
     -- KPI 4: CPU & Memory
     do
         if cur.profilerEnabled and cur.overallCpuMs then
             local r, g, b = Kit.CpuColor(cur.overallCpuMs)
-            cards.cpu.accent:SetColorTexture(r, g, b, 0.95)
-            cards.cpu.mainVal:SetText(string.format("%.2f ms", cur.overallCpuMs))
-            cards.cpu.mainVal:SetTextColor(r, g, b)
-            cards.cpu.topRight:SetText(Kit.FormatMemory(memKB))
+            setColorCached(cards.cpu.accent, r, g, b, 0.95)
+            setTextCached(cards.cpu.mainVal, cur.overallCpuMs >= 10 and string.format("%.1f ms", cur.overallCpuMs) or string.format("%.2f ms", cur.overallCpuMs))
+            setTextColorCached(cards.cpu.mainVal, r, g, b)
+            setTextCached(cards.cpu.topRight, Kit.FormatMemory(memKB))
             if cur.appCpuMs then
-                cards.cpu.subVal:SetText(cur.appCpuMs >= 100 and string.format("App %.0fms", cur.appCpuMs) or string.format("App %.1fms", cur.appCpuMs))
+                setTextCached(cards.cpu.subVal, cur.appCpuMs >= 100 and string.format("App %.0fms", cur.appCpuMs) or string.format("App %.1fms", cur.appCpuMs))
             else
-                cards.cpu.subVal:SetText("")
+                setTextCached(cards.cpu.subVal, "")
             end
         else
-            cards.cpu.accent:SetColorTexture(unpack(Kit.COLORS.accent))
-            cards.cpu.mainVal:SetText(Kit.FormatMemory(memKB))
-            cards.cpu.mainVal:SetTextColor(unpack(Kit.COLORS.text))
-            cards.cpu.topRight:SetText("CPU n/a")
-            cards.cpu.subVal:SetText("")
+            setColorCached(cards.cpu.accent, Kit.COLORS.accent[1], Kit.COLORS.accent[2], Kit.COLORS.accent[3], 1)
+            setTextCached(cards.cpu.mainVal, Kit.FormatMemory(memKB))
+            setTextColorCached(cards.cpu.mainVal, Kit.COLORS.text[1], Kit.COLORS.text[2], Kit.COLORS.text[3])
+            setTextCached(cards.cpu.topRight, "CPU n/a")
+            setTextCached(cards.cpu.subVal, "")
         end
     end
 
     -- Status ribbon
-    ribbonLeft:SetText(string.format("BW  %.1f in / %.1f out KB/s", cur.bwIn, cur.bwOut))
+    setTextCached(ribbonLeft, string.format("BW  %.1f in / %.1f out KB/s", cur.bwIn, cur.bwOut))
     local frzCol = cur.freezeCount > 0 and "|cffff5555" or "|cff8fa2b8"
     local stutCol = cur.stutterCount > 0 and "|cffffc838" or "|cff8fa2b8"
     local spkCol = cur.pingSpikeCount > 0 and "|cffffc838" or "|cff8fa2b8"
-    ribbonRight:SetText(string.format("%sFrz %d|r  %sStut %d|r  %sSpk %d|r", frzCol, cur.freezeCount, stutCol, cur.stutterCount, spkCol, cur.pingSpikeCount))
+    setTextCached(ribbonRight, string.format("%sFrz %d|r  %sStut %d|r  %sSpk %d|r", frzCol, cur.freezeCount, stutCol, cur.stutterCount, spkCol, cur.pingSpikeCount))
 
     -- 60-second area+cap charts (hoisted formatters, zero per-tick closures)
     local evRing = ns.stats.history.eventFlags
@@ -1794,6 +1873,9 @@ local function buildUI()
             bgLabel = spec.bgLabel,
             bgFmt = spec.bgFmt,
         })
+        if key == "fps" or key == "ping" or key == "memory" then
+            charts[key].ignoreZeroMin = true
+        end
     end
 
     mainFrame:SetScript("OnDragStart", function(self)
@@ -1809,6 +1891,11 @@ local function buildUI()
         populateTooltip(self, true)
     end)
     mainFrame:SetScript("OnLeave", function()
+        if GameTooltip:IsOwned(mainFrame) then
+            GameTooltip:Hide()
+        end
+    end)
+    mainFrame:SetScript("OnHide", function()
         if GameTooltip:IsOwned(mainFrame) then
             GameTooltip:Hide()
         end
