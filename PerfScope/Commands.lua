@@ -13,6 +13,7 @@ local VALID_METRICS = {
 local VALID_GRAPHS = {
     fps = true,
     ping = true,
+    loss = true,
     frametime = true,
     bandwidth = true,
     cpu = true,
@@ -26,9 +27,10 @@ local function printHelp()
     ns.Print("  /perfscope show | hide | toggle        - Show or hide the HUD window")
     ns.Print("  /perfscope lock | unlock               - Lock or unlock dragging")
     ns.Print("  /perfscope scale <0.6-2.0>             - Resize the HUD window")
-    ns.Print("  /perfscope hidegraph <graph>           - Hide graph (fps, ping, frametime, bandwidth, cpu, memory)")
+    ns.Print("  /perfscope hidegraph <graph>           - Hide graph (fps, ping, loss, frametime, bandwidth, cpu, memory)")
     ns.Print("  /perfscope showgraph <graph>           - Show a graph")
-    ns.Print("  /perfscope probe test | reset          - Test server loopback echo or reset loss stats")
+    ns.Print("  /perfscope probe status | reset        - View or reset passive network loss/health stats")
+    ns.Print("  /perfscope debug on|off|status|clear   - Toggle internal microsecond profiling log")
     ns.Print("  /perfscope record start|stop|status|clear - Control session recording")
     ns.Print("  /perfscope stats | top | api           - Print live snapshot, top addons, or API audit")
     ns.Print("  /perfscope reset                       - Reset HUD position & settings (keeps saved sessions)")
@@ -100,6 +102,34 @@ local function printApiAudit()
     ns.Print("  Full audit saved to PerfScopeDB.apiAudit.")
 end
 
+local function printDebugStatus()
+    local on = ns.db and ns.db.debug
+    ns.Print("Debug timing: " .. (on and "ON" or "OFF"))
+    local ds = ns.db and ns.db.debugStats
+    if not ds or not ds.phases then
+        ns.Print("  No debug samples collected yet. Run /perfscope debug on.")
+        return
+    end
+    local cb = ds.chartBars or {}
+    local totalBars = (cb.updated or 0) + (cb.skipped or 0)
+    if totalBars > 0 then
+        ns.Print(string.format("  Chart bar cache hit: %.1f%% (%d skipped, %d updated)", ((cb.skipped or 0) / totalBars) * 100, cb.skipped or 0, cb.updated or 0))
+    end
+    local names = {}
+    for k in pairs(ds.phases) do
+        table.insert(names, k)
+    end
+    table.sort(names)
+    for _, name in ipairs(names) do
+        local p = ds.phases[name]
+        if p and p.count > 0 then
+            local allocStr = p.allocKbSum > 0 and string.format(" | avg %.1f KB", p.allocKbSum / p.count) or ""
+            ns.Print(string.format("  %s: n=%d avg %.3fms max %.3fms (>1ms: %d)%s", name, p.count, p.sumMs / p.count, p.maxMs, p.over1Ms, allocStr))
+        end
+    end
+    ns.Print(string.format("  Recorded >1ms spikes: %d (saved in PerfScopeDB.debugStats)", ds.spikes and #ds.spikes or 0))
+end
+
 local function handleSlashCommand(msg)
     if not ns.db then
         return
@@ -153,7 +183,7 @@ local function handleSlashCommand(msg)
             ns.ui.ApplyLayout()
             ns.Print("Hidden graph: " .. arg)
         else
-            ns.Print("Unknown graph '" .. arg .. "'. Valid: fps, ping, frametime, bandwidth, cpu, memory")
+            ns.Print("Unknown graph '" .. arg .. "'. Valid: fps, ping, loss, frametime, bandwidth, cpu, memory")
         end
     elseif cmd == "showgraph" then
         if VALID_GRAPHS[arg] then
@@ -162,7 +192,7 @@ local function handleSlashCommand(msg)
             ns.ui.Refresh(ns.stats.current)
             ns.Print("Showing graph: " .. arg)
         else
-            ns.Print("Unknown graph '" .. arg .. "'. Valid: fps, ping, frametime, bandwidth, cpu, memory")
+            ns.Print("Unknown graph '" .. arg .. "'. Valid: fps, ping, loss, frametime, bandwidth, cpu, memory")
         end
     elseif cmd == "toggle" then
         ns.db.visible = not ns.db.visible
@@ -186,14 +216,36 @@ local function handleSlashCommand(msg)
             ns.Print("Usage: /perfscope scale <0.6 - 2.0>")
         end
     elseif cmd == "probe" then
-        if arg == "test" then
-            ns.probe.RunWhisperTest()
-        elseif arg == "reset" then
+        if arg == "reset" then
             ns.probe.Reset()
             ns.ui.Refresh(ns.stats.current)
             ns.Print("Network loss/health counters reset.")
+        elseif arg == "status" or arg == "" then
+            local p = ns.probe.GetState()
+            ns.Print(string.format(
+                "Net Health (%s): %.1f%% [%s] over %d samples (stalls=%d, spikes=%d, divergence=%d)",
+                p.source, p.lossPct, p.health, p.windowSamples, p.stallTicks, p.spikeTicks, p.divergenceTicks
+            ))
         else
-            ns.Print("Usage: /perfscope probe test | reset")
+            ns.Print("Usage: /perfscope probe status | reset")
+        end
+    elseif cmd == "debug" then
+        if arg == "on" then
+            ns.db.debug = true
+            if not ns.db.debugStats then
+                ns.DebugClear()
+            end
+            ns.Print("Internal debug timing enabled (saved to PerfScopeDB.debugStats).")
+        elseif arg == "off" then
+            ns.db.debug = false
+            ns.Print("Internal debug timing disabled.")
+        elseif arg == "clear" then
+            ns.DebugClear()
+            ns.Print("Cleared PerfScopeDB.debugStats.")
+        elseif arg == "status" or arg == "" then
+            printDebugStatus()
+        else
+            ns.Print("Usage: /perfscope debug on | off | status | clear")
         end
     elseif cmd == "record" then
         if arg == "start" then

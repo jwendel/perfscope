@@ -80,6 +80,9 @@ local function flushProfilerSnapshot()
     if not activeSession or not ns.stats then
         return
     end
+    if ns.stats.SampleFullProfiler then
+        ns.stats.SampleFullProfiler()
+    end
     local cur = ns.stats.current
     activeSession.profilerFinal = {
         overall = shallowCopy(cur.profilerOverall),
@@ -218,6 +221,9 @@ local function onStatsUpdated(cur)
     end
     lastSnapshotAt = now
 
+    local dbg = ns.db and ns.db.debug
+    local t0 = dbg and ns.DebugNowMs() or nil
+
     -- Backfill startZone if PLAYER_LOGIN fired before zone text populated
     if (not activeSession.startZone or activeSession.startZone == "" or activeSession.startZone == "Unknown")
         and cur.zone and cur.zone ~= "" and cur.zone ~= "Unknown" then
@@ -295,6 +301,10 @@ local function onStatsUpdated(cur)
     end
 
     activeSession.endedAt = time()
+
+    if dbg then
+        ns.DebugRecord("recorderSnapshot", ns.DebugNowMs() - t0)
+    end
 end
 
 ns.RegisterCallback("STATS_UPDATED", onStatsUpdated)

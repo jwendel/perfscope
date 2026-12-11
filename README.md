@@ -15,7 +15,7 @@ Inspired by [NetStats](https://www.curseforge.com/wow/addons/netstats), expanded
 | **FPS & 1% Low FPS** | `GetFramerate()`, `OnUpdate` 240-frame ring | Live FPS, 1% low FPS, and scaled history graph |
 | **Frame Time, Freezes & Stutters** | `OnUpdate` delta | Avg / p99 / peak frame time (ms), stutters (≥100 ms), freezes (≥250 ms), scaled frame-time graph |
 | **Home & World Ping + Jitter** | `GetNetStats()` | Home/world ping, rolling baseline, EMA jitter, spike count, scaled world-ping graph |
-| **Net Loss / Health** | `GetNetStats()` + passive 60s anomaly estimator | Uses native 5th return if exposed; otherwise estimates loss/instability from socket stalls, severe spikes, and world/home divergence (modern WoW servers block self-whisper loopback) |
+| **Net Loss / Health** | `GetNetStats()` + passive 60s anomaly estimator | Uses native 5th return if exposed; otherwise estimates loss/instability from socket stalls, severe spikes, and world/home divergence + optional scaled loss graph |
 | **Bandwidth & IP Protocol** | `GetNetStats()`, `GetNetIpTypes()` | Download/upload KB/s, IPv4/IPv6 detection, scaled bandwidth-in graph |
 | **Streaming / Background DL** | `GetAvailableBandwidth()`, `GetDownloadedPercentage()`, `GetBackgroundLoadingStatus()`, `GetFileStreamingStatus()` | Captured & displayed in tooltip when active |
 | **Addon & Lua Memory** | `collectgarbage("count")`, `UpdateAddOnMemoryUsage()` | Total addon & Lua heap, Top 5 memory addons, optional scaled memory graph |
@@ -38,8 +38,9 @@ Use `/perfscope` (or `/ps`), click **PerfScope** in the minimap Addon Compartmen
 - `/perfscope show | hide | toggle` — Show or hide the HUD
 - `/perfscope lock | unlock` — Lock or unlock window dragging
 - `/perfscope scale <0.6-2.0>` — Scale the HUD
-- `/perfscope hidegraph <graph>` / `/perfscope showgraph <graph>` — Toggle `fps`, `ping`, `frametime`, `bandwidth`, `cpu`, `memory` (or click the pills directly on the HUD)
-- `/perfscope probe test | reset` — Run a 3-packet self-whisper loopback diagnostic or reset loss counters
+- `/perfscope hidegraph <graph>` / `/perfscope showgraph <graph>` — Toggle `fps`, `ping`, `loss`, `frametime`, `bandwidth`, `cpu`, `memory` (or click the pills directly on the HUD)
+- `/perfscope probe status | reset` — View passive network health stats or reset loss counters
+- `/perfscope debug on | off | status | clear` — Toggle optional internal microsecond phase profiling (`PerfScopeDB.debugStats`)
 - `/perfscope record start | stop | status | clear` — Manage SavedVariables session recording
 - `/perfscope stats | top | api` — Print live snapshot, top CPU/memory addons, or live client API audit
 - `/perfscope reset` — Reset HUD position & settings (keeps saved sessions)

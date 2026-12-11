@@ -21,7 +21,7 @@ local sessionButtons = {}
 local selectedSessionIdx = nil
 local sessionDetailTitle, sessionSummaryText, sessionEventsText = nil, nil, nil
 local settingsChecks = {}
-local scaleValText, alphaValText, auditText = nil, nil, nil
+local scaleValText, alphaValText, auditText, debugToggleBtn = nil, nil, nil, nil
 
 local function formatDuration(sec)
     sec = math.max(0, math.floor(sec or 0))
@@ -95,6 +95,22 @@ local function createDetailsBar(parent, width, barColor)
     return row
 end
 
+local function fmtOvFps(lo, nowVal, hi, _, cur)
+    return string.format("min %.0f  now %.0f  max %.0f  (1%%L %.0f)", lo, nowVal, hi, cur.fps1Low)
+end
+local function fmtOvPing(_, nowVal, hi, _, cur)
+    return string.format("H:%d  W:%d  max %.0f ms", cur.homePing, nowVal, hi)
+end
+local function fmtOvFrame(_, _, hi, _, cur)
+    return string.format("avg %.1f  p99 %.1f  pk %.1f ms", cur.avgFrameMs, cur.p99FrameMs, hi)
+end
+local function fmtOvCpu(_, nowVal, fgHi, _, cur)
+    return string.format("|cff42e080add|r %.2f (pk %.2f)  |cff6bb8ffapp|r %.1f ms", nowVal, fgHi, cur.appCpuMs or 0)
+end
+
+local leftSpecBuf = {}
+local rightSpecBuf = {}
+
 local function refreshOverview()
     local Kit = ns.uiKit
     local cur = ns.stats.current
@@ -103,18 +119,10 @@ local function refreshOverview()
     end
     local env = ns.stats.environment or {}
 
-    Kit.UpdateAreaChart(overviewCharts.fps, ns.stats.history.fps, Kit.SCALE_STEPS.fps, Kit.FpsColor, function(lo, nowVal, hi)
-        return string.format("min %.0f  now %.0f  max %.0f  (1%%L %.0f)", lo, nowVal, hi, cur.fps1Low)
-    end)
-    Kit.UpdateAreaChart(overviewCharts.ping, ns.stats.history.worldPing, Kit.SCALE_STEPS.ping, Kit.PingColor, function(lo, nowVal, hi)
-        return string.format("H:%d  W:%d  max %.0f ms", cur.homePing, nowVal, hi)
-    end)
-    Kit.UpdateAreaChart(overviewCharts.frametime, ns.stats.history.frameMs, Kit.SCALE_STEPS.frametime, Kit.FrameTimeColor, function(_, nowVal, hi)
-        return string.format("avg %.1f  p99 %.1f  pk %.1f ms", cur.avgFrameMs, cur.p99FrameMs, hi)
-    end)
-    Kit.UpdateAreaChart(overviewCharts.cpu, ns.stats.history.addonCpuMs, Kit.SCALE_STEPS.cpu, Kit.CpuColor, function(_, nowVal, fgHi)
-        return string.format("|cff42e080add|r %.2f (pk %.2f)  |cff6bb8ffapp|r %.1f ms", nowVal, fgHi, cur.appCpuMs or 0)
-    end, ns.stats.history.appCpuMs)
+    Kit.UpdateAreaChart(overviewCharts.fps, ns.stats.history.fps, Kit.SCALE_STEPS.fps, Kit.FpsColor, fmtOvFps, nil, cur)
+    Kit.UpdateAreaChart(overviewCharts.ping, ns.stats.history.worldPing, Kit.SCALE_STEPS.ping, Kit.PingColor, fmtOvPing, nil, cur)
+    Kit.UpdateAreaChart(overviewCharts.frametime, ns.stats.history.frameMs, Kit.SCALE_STEPS.frametime, Kit.FrameTimeColor, fmtOvFrame, nil, cur)
+    Kit.UpdateAreaChart(overviewCharts.cpu, ns.stats.history.addonCpuMs, Kit.SCALE_STEPS.cpu, Kit.CpuColor, fmtOvCpu, ns.stats.history.appCpuMs, cur)
 
     local probe = ns.probe and ns.probe.GetState() or nil
     local realmDisplay = (env.realm and env.realm ~= "") and env.realm or nil
@@ -131,24 +139,20 @@ local function refreshOverview()
     local groupStr = (cur.groupSize or 1) > 1 and ("Group " .. cur.groupSize) or "Solo"
     local combatStr = cur.inCombat and "|cffff6b6bIn Combat|r" or "Idle"
 
-    local leftSpec = table.concat({
-        string.format("|cff8fa2b8Client:|r %s (%s)  |cff8fa2b8IF:|r %s", tostring(env.clientVersion or "?"), tostring(env.buildNumber or "?"), tostring(env.interfaceVersion or "?")),
-        regionLine,
-        string.format("|cff8fa2b8Graphics:|r %s  |  %s  |  Scale %s", tostring(env.gxApi or "?"), tostring(env.physicalRes or "?"), scaleStr),
-        string.format("|cff8fa2b8GPU:|r %s", tostring(env.gxAdapter or "System Default")),
-        string.format("|cff8fa2b8Caps:|r maxFPS=%s  bg=%s  VSync=%s", tostring(env.maxFPS or "0"), tostring(env.maxFPSBk or "0"), vsyncStr),
-    }, "\n")
+    leftSpecBuf[1] = string.format("|cff8fa2b8Client:|r %s (%s)  |cff8fa2b8IF:|r %s", tostring(env.clientVersion or "?"), tostring(env.buildNumber or "?"), tostring(env.interfaceVersion or "?"))
+    leftSpecBuf[2] = regionLine
+    leftSpecBuf[3] = string.format("|cff8fa2b8Graphics:|r %s  |  %s  |  Scale %s", tostring(env.gxApi or "?"), tostring(env.physicalRes or "?"), scaleStr)
+    leftSpecBuf[4] = string.format("|cff8fa2b8GPU:|r %s", tostring(env.gxAdapter or "System Default"))
+    leftSpecBuf[5] = string.format("|cff8fa2b8Caps:|r maxFPS=%s  bg=%s  VSync=%s", tostring(env.maxFPS or "0"), tostring(env.maxFPSBk or "0"), vsyncStr)
 
-    local rightSpec = table.concat({
-        string.format("|cff8fa2b8Zone:|r %s", zoneStr),
-        string.format("|cff8fa2b8Context:|r %s  |  %s  |  AddOns %s/%s", combatStr, groupStr, tostring(env.loadedAddOns or "?"), tostring(env.totalAddOns or "?")),
-        string.format("|cff8fa2b8Network:|r %s/%s  |  Nagle=%s  |  SQW=%s", cur.homeIpType, cur.worldIpType, env.disableServerNagle == "1" and "Off" or (env.disableServerNagle == "0" and "On" or "?"), tostring(env.spellQueueWindow or "?")),
-        string.format("|cff8fa2b8Bandwidth:|r %.2f in / %.2f out KB/s", cur.bwIn, cur.bwOut),
-        string.format("|cff8fa2b8Net Health:|r %.1f%% [%s]  |  Frz %d  Stut %d  Spk %d", probe and probe.lossPct or 0, probe and probe.health or "Good", cur.freezeCount, cur.stutterCount, cur.pingSpikeCount),
-    }, "\n")
+    rightSpecBuf[1] = string.format("|cff8fa2b8Zone:|r %s", zoneStr)
+    rightSpecBuf[2] = string.format("|cff8fa2b8Context:|r %s  |  %s  |  AddOns %s/%s", combatStr, groupStr, tostring(env.loadedAddOns or "?"), tostring(env.totalAddOns or "?"))
+    rightSpecBuf[3] = string.format("|cff8fa2b8Network:|r %s/%s  |  Nagle=%s  |  SQW=%s", cur.homeIpType, cur.worldIpType, env.disableServerNagle == "1" and "Off" or (env.disableServerNagle == "0" and "On" or "?"), tostring(env.spellQueueWindow or "?"))
+    rightSpecBuf[4] = string.format("|cff8fa2b8Bandwidth:|r %.2f in / %.2f out KB/s", cur.bwIn, cur.bwOut)
+    rightSpecBuf[5] = string.format("|cff8fa2b8Net Health:|r %.1f%% [%s]  |  Frz %d  Stut %d  Spk %d", probe and probe.lossPct or 0, probe and probe.health or "Good", cur.freezeCount, cur.stutterCount, cur.pingSpikeCount)
 
-    envLines.left:SetText(leftSpec)
-    envLines.right:SetText(rightSpec)
+    envLines.left:SetText(table.concat(leftSpecBuf, "\n"))
+    envLines.right:SetText(table.concat(rightSpecBuf, "\n"))
 end
 
 local function refreshAddons()
@@ -299,6 +303,11 @@ local function refreshSettingsAndAudit()
     end
     table.sort(metrics)
 
+    if debugToggleBtn then
+        debugToggleBtn:SetActive(ns.db.debug)
+        debugToggleBtn.label:SetText(ns.db.debug and "Debug Timing: ON" or "Debug Timing: OFF")
+    end
+
     local lines = {
         string.format("|cff8fa2b8GetNetStats() returns:|r %s values", tostring(audit.getNetStatsCount or "?")),
         string.format("|cff8fa2b8GetNetIpTypes():|r %s", tostring(audit.hasGetNetIpTypes)),
@@ -307,6 +316,25 @@ local function refreshSettingsAndAudit()
         string.format("|cff8fa2b8Profiler Metrics (%d):|r", #metrics),
         #metrics > 0 and table.concat(metrics, ", ") or "(none)",
     }
+
+    local ds = ns.db.debugStats
+    if ns.db.debug and ds and ds.phases then
+        table.insert(lines, "")
+        table.insert(lines, "|cff4fc3f7Self-Diagnostics (Saved to PerfScopeDB.debugStats):|r")
+        local cb = ds.chartBars or {}
+        local totalBars = (cb.updated or 0) + (cb.skipped or 0)
+        if totalBars > 0 then
+            table.insert(lines, string.format("|cff8fa2b8Bar Cache Hit:|r %.1f%% (%d skipped / %d updated)", ((cb.skipped or 0) / totalBars) * 100, cb.skipped or 0, cb.updated or 0))
+        end
+        local phaseNames = { "takeSample", "uiRefresh", "updateAreaChart", "dashboardRefresh" }
+        for _, name in ipairs(phaseNames) do
+            local p = ds.phases[name]
+            if p and p.count > 0 then
+                table.insert(lines, string.format("|cff8fa2b8%s:|r avg %.3f ms  max %.3f ms  (>1ms: %d)", name, p.sumMs / p.count, p.maxMs, p.over1Ms))
+            end
+        end
+    end
+
     auditText:SetText(table.concat(lines, "\n"))
 end
 
@@ -333,6 +361,8 @@ function Dashboard.Refresh()
     if not frame or not frame:IsShown() then
         return
     end
+    local dbg = ns.db and ns.db.debug
+    local t0 = dbg and ns.DebugNowMs() or nil
     if activeTab == "overview" then
         refreshOverview()
     elseif activeTab == "addons" then
@@ -341,6 +371,9 @@ function Dashboard.Refresh()
         refreshSessions()
     elseif activeTab == "settings" then
         refreshSettingsAndAudit()
+    end
+    if dbg then
+        ns.DebugRecord("dashboardRefresh", ns.DebugNowMs() - t0)
     end
 end
 
@@ -586,7 +619,7 @@ local function buildDashboard()
         cfgBox:SetPoint("TOPLEFT", p, "TOPLEFT", 0, 0)
 
         local function addToggleRow(idx, label, getter, setter)
-            local y = -26 - (idx - 1) * 24
+            local y = -24 - (idx - 1) * 22
             local fs = cfgBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             fs:SetPoint("TOPLEFT", cfgBox, "TOPLEFT", 10, y - 3)
             fs:SetTextColor(Kit.COLORS.text[1], Kit.COLORS.text[2], Kit.COLORS.text[3])
@@ -611,10 +644,11 @@ local function buildDashboard()
         end)
         addToggleRow(5, "Graph: FPS", function() return ns.db.graphs.fps end, function(v) ns.db.graphs.fps = v end)
         addToggleRow(6, "Graph: World Ping", function() return ns.db.graphs.ping end, function(v) ns.db.graphs.ping = v end)
-        addToggleRow(7, "Graph: Frame Time", function() return ns.db.graphs.frametime end, function(v) ns.db.graphs.frametime = v end)
-        addToggleRow(8, "Graph: Bandwidth In", function() return ns.db.graphs.bandwidth end, function(v) ns.db.graphs.bandwidth = v end)
-        addToggleRow(9, "Graph: CPU Add/App", function() return ns.db.graphs.cpu end, function(v) ns.db.graphs.cpu = v end)
-        addToggleRow(10, "Graph: UI Lua Memory", function() return ns.db.graphs.memory end, function(v) ns.db.graphs.memory = v end)
+        addToggleRow(7, "Graph: Net Loss", function() return ns.db.graphs.loss end, function(v) ns.db.graphs.loss = v end)
+        addToggleRow(8, "Graph: Frame Time", function() return ns.db.graphs.frametime end, function(v) ns.db.graphs.frametime = v end)
+        addToggleRow(9, "Graph: Bandwidth In", function() return ns.db.graphs.bandwidth end, function(v) ns.db.graphs.bandwidth = v end)
+        addToggleRow(10, "Graph: CPU Add/App", function() return ns.db.graphs.cpu end, function(v) ns.db.graphs.cpu = v end)
+        addToggleRow(11, "Graph: UI Lua Memory", function() return ns.db.graphs.memory end, function(v) ns.db.graphs.memory = v end)
 
         -- Scale stepper
         local scaleLbl = cfgBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -672,28 +706,42 @@ local function buildDashboard()
         end)
         resetBtn:SetPoint("BOTTOMLEFT", cfgBox, "BOTTOMLEFT", 10, 8)
 
-        -- Right column: Live API Audit & Diagnostics
-        local apiBox = createSectionCard(p, rightW, 364, "Live WoW Forever API Audit")
+        -- Right column: Live API Audit & Self-Diagnostics
+        local apiBox = createSectionCard(p, rightW, 364, "API Audit & Self-Diagnostics")
         apiBox:SetPoint("TOPLEFT", cfgBox, "TOPRIGHT", 10, 0)
 
         auditText = apiBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         auditText:SetPoint("TOPLEFT", apiBox, "TOPLEFT", 10, -26)
         auditText:SetWidth(rightW - 20)
         auditText:SetJustifyH("LEFT")
-        auditText:SetSpacing(5)
-        Kit.SetFontSize(auditText, 10, "")
+        auditText:SetSpacing(4)
+        Kit.SetFontSize(auditText, 9.5, "")
 
-        local refreshAuditBtn = Kit.CreateButton(apiBox, 118, 22, "Run API Audit", function()
+        debugToggleBtn = Kit.CreateButton(apiBox, rightW - 20, 22, "Debug Timing: OFF", function()
+            ns.db.debug = not ns.db.debug
+            if ns.db.debug and not ns.db.debugStats then
+                ns.DebugClear()
+            end
+            refreshSettingsAndAudit()
+            ns.Print(ns.db.debug and "Internal debug timing enabled (saved to PerfScopeDB.debugStats)." or "Internal debug timing disabled.")
+        end, "Log internal microsecond phase timings & bar cache stats to PerfScopeDB.debugStats")
+        debugToggleBtn:SetPoint("BOTTOMLEFT", apiBox, "BOTTOMLEFT", 10, 38)
+
+        local refreshAuditBtn = Kit.CreateButton(apiBox, 128, 22, "Run API Audit", function()
             ns.stats.RunApiAudit()
             refreshSettingsAndAudit()
             ns.Print("Live API audit refreshed and saved to PerfScopeDB.apiAudit.")
         end)
         refreshAuditBtn:SetPoint("BOTTOMLEFT", apiBox, "BOTTOMLEFT", 10, 10)
 
-        local whisperBtn = Kit.CreateButton(apiBox, 130, 22, "Test Whisper Probe", function()
-            ns.probe.RunWhisperTest()
-        end)
-        whisperBtn:SetPoint("BOTTOMRIGHT", apiBox, "BOTTOMRIGHT", -10, 10)
+        local resetNetBtn = Kit.CreateButton(apiBox, 138, 22, "Reset Net Counters", function()
+            ns.probe.Reset()
+            ns.stats.ResetCounters()
+            ns.ui.Refresh(ns.stats.current)
+            refreshSettingsAndAudit()
+            ns.Print("Network health & live counters reset.")
+        end, "Reset passive loss window, spike/freeze counts, and live graph buffers")
+        resetNetBtn:SetPoint("BOTTOMRIGHT", apiBox, "BOTTOMRIGHT", -10, 10)
     end
 
     selectTab("overview")
@@ -725,7 +773,7 @@ end
 
 ns.RegisterCallback("STATS_UPDATED", function()
     if frame and frame:IsShown() then
-        if activeTab == "overview" or activeTab == "sessions" then
+        if activeTab == "overview" or activeTab == "sessions" or (activeTab == "settings" and ns.db and ns.db.debug) then
             Dashboard.Refresh()
         end
     end

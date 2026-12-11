@@ -285,6 +285,9 @@ function Stats.RefreshAddonCpu()
         return
     end
 
+    local dbg = ns.db and ns.db.debug
+    local t0 = dbg and ns.DebugNowMs() or nil
+
     local count = getNumAddOns and getNumAddOns() or 0
     local cpuList = {}
     local recentKey = Enum.AddOnProfilerMetric.RecentAverageTime
@@ -316,6 +319,10 @@ function Stats.RefreshAddonCpu()
         topCpu[i] = cpuList[i]
     end
     Stats.current.topCpuAddons = topCpu
+
+    if dbg then
+        ns.DebugRecord("addonCpuScan", ns.DebugNowMs() - t0)
+    end
 end
 
 -- Expensive per-addon memory walk (UpdateAddOnMemoryUsage can stall 20-50ms on
@@ -334,6 +341,9 @@ function Stats.RefreshAddonMemory(force)
         return
     end
     lastMemScanAt = now
+
+    local dbg = ns.db and ns.db.debug
+    local t0 = dbg and ns.DebugNowMs() or nil
 
     UpdateAddOnMemoryUsage()
 
@@ -361,6 +371,10 @@ function Stats.RefreshAddonMemory(force)
     Stats.current.addonMemKB = totalMem
     Stats.current.selfMemKB = selfMem
     Stats.current.topMemAddons = topMem
+
+    if dbg then
+        ns.DebugRecord("addonMemScan", ns.DebugNowMs() - t0)
+    end
 end
 
 function Stats.RefreshAddonBreakdown(includeMemory)
@@ -370,7 +384,31 @@ function Stats.RefreshAddonBreakdown(includeMemory)
     end
 end
 
-local function sampleProfiler(cur)
+local cachedAllMetrics = nil
+local cachedLiveMetrics = nil
+
+local function buildProfilerMetricCaches()
+    if cachedAllMetrics or not (Enum and Enum.AddOnProfilerMetric) then
+        return
+    end
+    cachedAllMetrics = {}
+    cachedLiveMetrics = {}
+    local liveSet = {
+        RecentAverageTime = true,
+        LastTime = true,
+        PeakTime = true,
+        OverallPeakTime = true,
+    }
+    for metricName, metricId in pairs(Enum.AddOnProfilerMetric) do
+        local entry = { name = metricName, id = metricId }
+        table.insert(cachedAllMetrics, entry)
+        if liveSet[metricName] then
+            table.insert(cachedLiveMetrics, entry)
+        end
+    end
+end
+
+local function sampleProfiler(cur, fullScan)
     if not (C_AddOnProfiler and C_AddOnProfiler.IsEnabled and Enum and Enum.AddOnProfilerMetric) then
         cur.profilerEnabled = false
         return
@@ -382,12 +420,18 @@ local function sampleProfiler(cur)
         return
     end
 
+    buildProfilerMetricCaches()
     cur.profilerEnabled = true
     local overall = cur.profilerOverall
     local app = cur.profilerApp
     local selfMap = cur.profilerSelf
+    local list = (fullScan and cachedAllMetrics) or cachedLiveMetrics or cachedAllMetrics
 
-    for metricName, metricId in pairs(Enum.AddOnProfilerMetric) do
+    for i = 1, #list do
+        local entry = list[i]
+        local metricName = entry.name
+        local metricId = entry.id
+
         local okO, vO = safeCall(C_AddOnProfiler.GetOverallMetric, metricId)
         if okO and type(vO) == "number" then
             overall[metricName] = vO
@@ -413,6 +457,10 @@ local function sampleProfiler(cur)
     cur.selfCpuMs = selfMap.RecentAverageTime or selfMap.LastTime
 end
 
+function Stats.SampleFullProfiler()
+    sampleProfiler(Stats.current, true)
+end
+
 local function sampleContext(cur)
     cur.inCombat = (InCombatLockdown and InCombatLockdown()) or (UnitAffectingCombat and UnitAffectingCombat("player")) or false
     local numGroup = GetNumGroupMembers and GetNumGroupMembers() or 0
@@ -433,8 +481,14 @@ local function sampleContext(cur)
     end
 end
 
+local netExtraScratch = {}
+
 local function takeSample()
     local db = ns.db
+    local dbg = db and db.debug
+    local t0 = dbg and ns.DebugNowMs() or nil
+    local memBefore = dbg and collectgarbage("count") or nil
+
     local cur = Stats.current
     local now = GetTime()
     local inGrace = now < ignoreFreezeUntil
@@ -456,17 +510,16 @@ local function takeSample()
     end
     computeFramePercentiles(cur)
 
-    -- Network bandwidth & latency (capture ALL return values safely)
-    local net = { GetNetStats() }
-    cur.bwIn = net[1] or 0
-    cur.bwOut = net[2] or 0
-    cur.homePing = net[3] or 0
-    cur.worldPing = net[4] or 0
-    if #net > 4 then
-        cur.netExtraReturns = {}
-        for i = 5, #net do
-            cur.netExtraReturns[i - 4] = net[i]
-        end
+    -- Network bandwidth & latency (zero-allocation multi-return capture)
+    local bwIn, bwOut, homePing, worldPing, extra1, extra2 = GetNetStats()
+    cur.bwIn = bwIn or 0
+    cur.bwOut = bwOut or 0
+    cur.homePing = homePing or 0
+    cur.worldPing = worldPing or 0
+    if extra1 ~= nil then
+        netExtraScratch[1] = extra1
+        netExtraScratch[2] = extra2
+        cur.netExtraReturns = netExtraScratch
     else
         cur.netExtraReturns = nil
     end
@@ -545,11 +598,12 @@ local function takeSample()
     local okStream, streamStatus = safeCall(GetFileStreamingStatus)
     cur.streamingStatus = okStream and streamStatus or nil
 
-    -- Memory (instant Lua heap every tick; fast CPU top-10 every CPU_SCAN_INTERVAL;
-    -- expensive UpdateAddOnMemoryUsage is strictly on-demand to prevent frame hitches)
+    -- Memory (instant Lua heap every tick; fast live profiler every tick;
+    -- full profiler + CPU top-10 every CPU_SCAN_INTERVAL; memory scan strictly on-demand)
     cur.luaMemKB = collectgarbage("count") or 0
-    sampleProfiler(cur)
-    if cpuScanElapsed >= CPU_SCAN_INTERVAL then
+    local doFullCpu = cpuScanElapsed >= CPU_SCAN_INTERVAL
+    sampleProfiler(cur, doFullCpu)
+    if doFullCpu then
         cpuScanElapsed = 0
         Stats.RefreshAddonCpu()
     end
@@ -585,6 +639,11 @@ local function takeSample()
         local memKB = cur.luaMemKB > 0 and cur.luaMemKB or cur.addonMemKB
         Stats.history.memMB:Push(memKB / 1024)
         Stats.history.lossPct:Push(lossPct)
+    end
+
+    if dbg then
+        local memAfter = collectgarbage("count") or memBefore
+        ns.DebugRecord("takeSample", ns.DebugNowMs() - t0, math.max(0, memAfter - memBefore))
     end
 
     ns.FireCallback("STATS_UPDATED", cur)

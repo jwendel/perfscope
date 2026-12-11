@@ -31,6 +31,7 @@ Kit.COLORS = {
 Kit.SCALE_STEPS = {
     fps       = { 60, 120, 144, 165, 240, 360, 500 },
     ping      = { 50, 100, 150, 200, 300, 500, 1000, 2000 },
+    loss      = { 5, 10, 25, 50, 100 },
     frametime = { 20, 40, 60, 100, 250, 500, 1000 },
     bandwidth = { 10, 25, 50, 100, 250, 500, 1000 },
     cpu       = { 5, 10, 20, 40, 80, 160 },
@@ -308,7 +309,39 @@ function Kit.CreateAreaChart(parent, totalW, plotH, title, numCols, dualLayer)
     return container
 end
 
-function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing)
+local function updateBarTexture(tex, h, r, g, b, a)
+    local changed = false
+    if tex._h ~= h then
+        tex:SetHeight(h)
+        tex._h = h
+        changed = true
+    end
+    if tex._r ~= r or tex._g ~= g or tex._b ~= b or tex._a ~= a then
+        tex:SetColorTexture(r, g, b, a)
+        tex._r, tex._g, tex._b, tex._a = r, g, b, a
+        changed = true
+    end
+    if not tex._shown then
+        tex:Show()
+        tex._shown = true
+        changed = true
+    end
+    return changed
+end
+
+local function hideBarTexture(tex)
+    if tex._shown then
+        tex:Hide()
+        tex._shown = false
+        return true
+    end
+    return false
+end
+
+function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing, ctx)
+    local dbg = ns.db and ns.db.debug
+    local t0 = dbg and ns.DebugNowMs() or nil
+
     local cols = chart.numCols
     local count = ring.count
     local fgMax = 0
@@ -332,17 +365,23 @@ function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing)
 
     local observedMax = math.max(fgMax, bgMax)
     local ceiling = Kit.SnapCeiling(observedMax, steps)
-    chart.maxLbl:SetText(Kit.FormatAxisTick(ceiling))
-    chart.midLbl:SetText(Kit.FormatAxisTick(ceiling / 2))
+    if chart._lastCeiling ~= ceiling then
+        chart._lastCeiling = ceiling
+        chart.maxLbl:SetText(Kit.FormatAxisTick(ceiling))
+        chart.midLbl:SetText(Kit.FormatAxisTick(ceiling / 2))
+    end
 
     if count > 0 and summaryFmt then
-        chart.summary:SetText(summaryFmt(observedMin or 0, latest, fgMax, bgMax))
+        chart.summary:SetText(summaryFmt(observedMin or 0, latest, fgMax, bgMax, ctx))
     else
         chart.summary:SetText("--")
     end
 
     local maxH = chart.plotH - 2
     local offset = cols - count
+    local barsUpdated = 0
+    local barsSkipped = 0
+
     for i = 1, cols do
         local fill = chart.fills[i]
         local cap = chart.caps[i]
@@ -353,22 +392,22 @@ function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing)
         if idx >= 1 and idx <= count then
             local v = ring:Get(idx) or 0
             local r, g, b = colorFn(v)
+            local colChanged
             if v > 0 then
                 local ratio = math.min(1, v / ceiling)
                 local h = math.max(2, math.floor(ratio * maxH + 0.5))
-                fill:SetHeight(h)
-                fill:SetColorTexture(r, g, b, 0.30)
-                fill:Show()
-                cap:SetHeight(math.min(2, h))
-                cap:SetColorTexture(r, g, b, 0.98)
-                cap:Show()
+                local c1 = updateBarTexture(fill, h, r, g, b, 0.30)
+                local c2 = updateBarTexture(cap, h < 2 and h or 2, r, g, b, 0.98)
+                colChanged = c1 or c2
             else
-                fill:SetHeight(1)
-                fill:SetColorTexture(r, g, b, 0.20)
-                fill:Show()
-                cap:SetHeight(1)
-                cap:SetColorTexture(r, g, b, 0.70)
-                cap:Show()
+                local c1 = updateBarTexture(fill, 1, r, g, b, 0.20)
+                local c2 = updateBarTexture(cap, 1, r, g, b, 0.70)
+                colChanged = c1 or c2
+            end
+            if colChanged then
+                barsUpdated = barsUpdated + 1
+            else
+                barsSkipped = barsSkipped + 1
             end
 
             if bgFill and bgCap and bgRing and idx <= bgRing.count then
@@ -376,25 +415,48 @@ function Kit.UpdateAreaChart(chart, ring, steps, colorFn, summaryFmt, bgRing)
                 if bv > 0 then
                     local bRatio = math.min(1, bv / ceiling)
                     local bh = math.max(2, math.floor(bRatio * maxH + 0.5))
-                    bgFill:SetHeight(bh)
-                    bgFill:Show()
-                    bgCap:Show()
+                    local bc = false
+                    if bgFill._h ~= bh then
+                        bgFill:SetHeight(bh)
+                        bgFill._h = bh
+                        bc = true
+                    end
+                    if not bgFill._shown then
+                        bgFill:Show()
+                        bgFill._shown = true
+                        bc = true
+                    end
+                    if not bgCap._shown then
+                        bgCap:Show()
+                        bgCap._shown = true
+                        bc = true
+                    end
+                    if bc then barsUpdated = barsUpdated + 1 else barsSkipped = barsSkipped + 1 end
                 else
-                    bgFill:Hide()
-                    bgCap:Hide()
+                    local bc1 = hideBarTexture(bgFill)
+                    local bc2 = hideBarTexture(bgCap)
+                    if bc1 or bc2 then barsUpdated = barsUpdated + 1 else barsSkipped = barsSkipped + 1 end
                 end
             elseif bgFill and bgCap then
-                bgFill:Hide()
-                bgCap:Hide()
+                local bc1 = hideBarTexture(bgFill)
+                local bc2 = hideBarTexture(bgCap)
+                if bc1 or bc2 then barsUpdated = barsUpdated + 1 else barsSkipped = barsSkipped + 1 end
             end
         else
-            fill:Hide()
-            cap:Hide()
+            local c1 = hideBarTexture(fill)
+            local c2 = hideBarTexture(cap)
+            if c1 or c2 then barsUpdated = barsUpdated + 1 else barsSkipped = barsSkipped + 1 end
             if bgFill and bgCap then
-                bgFill:Hide()
-                bgCap:Hide()
+                local bc1 = hideBarTexture(bgFill)
+                local bc2 = hideBarTexture(bgCap)
+                if bc1 or bc2 then barsUpdated = barsUpdated + 1 else barsSkipped = barsSkipped + 1 end
             end
         end
+    end
+
+    if dbg then
+        ns.DebugCountBars(barsUpdated, barsSkipped)
+        ns.DebugRecord("updateAreaChart", ns.DebugNowMs() - t0)
     end
 end
 
@@ -426,6 +488,7 @@ local charts = {}
 local GRAPH_ORDER = {
     { key = "fps",       pill = "FPS",   title = "FPS (60s)",           dual = false },
     { key = "ping",      pill = "Ping",  title = "World Ping (ms)",     dual = false },
+    { key = "loss",      pill = "Loss",  title = "Net Loss (%)",        dual = false },
     { key = "frametime", pill = "Frame", title = "Frame Time Peak (ms)",dual = false },
     { key = "bandwidth", pill = "BW",    title = "Bandwidth In (KB/s)", dual = false },
     { key = "cpu",       pill = "CPU",   title = "CPU Addons / App (ms)", dual = true },
@@ -536,6 +599,9 @@ local function populateTooltip(anchorFrame)
     if not ns.stats then
         return
     end
+    local dbg = ns.db and ns.db.debug
+    local t0 = dbg and ns.DebugNowMs() or nil
+
     ns.stats.RefreshAddonCpu()
 
     local cur = ns.stats.current
@@ -599,6 +665,10 @@ local function populateTooltip(anchorFrame)
     end
     GameTooltip:AddLine("Click [D] for full Dashboard | Drag to move", 0.52, 0.64, 0.78)
     GameTooltip:Show()
+
+    if dbg then
+        ns.DebugRecord("tooltipPopulate", ns.DebugNowMs() - t0)
+    end
 end
 
 function UI.ApplyLayout()
@@ -687,10 +757,36 @@ function UI.ApplyPosition()
     mainFrame:SetPoint(pos.point or "TOPLEFT", UIParent, pos.relativePoint or "TOPLEFT", pos.x or 24, pos.y or -120)
 end
 
+local function fmtHudFps(lo, nowVal, hi)
+    return string.format("min %.0f  now %.0f  max %.0f", lo, nowVal, hi)
+end
+local function fmtHudPing(lo, nowVal, hi)
+    return string.format("min %.0f  now %.0f  max %.0f ms", lo, nowVal, hi)
+end
+local function fmtHudLoss(_, nowVal, hi, _, health)
+    return string.format("now %.1f%%  pk %.1f%% [%s]", nowVal, hi, health or "Good")
+end
+local function fmtHudFrame(_, nowVal, hi)
+    return string.format("now %.1f  pk %.1f ms", nowVal, hi)
+end
+local function fmtHudBw(_, nowVal, hi)
+    return string.format("in %.1f  pk %.1f KB/s", nowVal, hi)
+end
+local function fmtHudCpu(_, nowVal, fgHi, _, appCpuMs)
+    return string.format("|cff42e080add|r %.2f (pk %.2f)  |cff6bb8ffapp|r %.1f", nowVal, fgHi, appCpuMs or 0)
+end
+local function fmtHudMem(lo, nowVal, hi)
+    return string.format("%.0f-%.0f (%.1f MB)", lo, hi, nowVal)
+end
+
 function UI.Refresh(cur)
     if not mainFrame or not cur then
         return
     end
+
+    local dbg = ns.db and ns.db.debug
+    local t0 = dbg and ns.DebugNowMs() or nil
+    local memBefore = dbg and collectgarbage("count") or nil
 
     local isRec = ns.recorder and ns.recorder.IsRecording()
     if isRec then
@@ -735,6 +831,10 @@ function UI.Refresh(cur)
             cpuStr = "|cff8fa2b8CPU|r n/a"
         end
         cText:SetText(fpsHex .. sep .. pingHex .. sep .. lossHex .. sep .. cpuStr)
+        if dbg then
+            local memAfter = collectgarbage("count") or memBefore
+            ns.DebugRecord("uiRefresh", ns.DebugNowMs() - t0, math.max(0, memAfter - memBefore))
+        end
         return
     end
 
@@ -802,36 +902,32 @@ function UI.Refresh(cur)
     local spkCol = cur.pingSpikeCount > 0 and "|cffffc838" or "|cff8fa2b8"
     ribbonRight:SetText(string.format("%sFrz %d|r  %sStut %d|r  %sSpk %d|r", frzCol, cur.freezeCount, stutCol, cur.stutterCount, spkCol, cur.pingSpikeCount))
 
-    -- 60-second area+cap charts
+    -- 60-second area+cap charts (hoisted formatters, zero per-tick closures)
     if charts.fps:IsShown() then
-        Kit.UpdateAreaChart(charts.fps, ns.stats.history.fps, Kit.SCALE_STEPS.fps, Kit.FpsColor, function(lo, nowVal, hi)
-            return string.format("min %.0f  now %.0f  max %.0f", lo, nowVal, hi)
-        end)
+        Kit.UpdateAreaChart(charts.fps, ns.stats.history.fps, Kit.SCALE_STEPS.fps, Kit.FpsColor, fmtHudFps)
     end
     if charts.ping:IsShown() then
-        Kit.UpdateAreaChart(charts.ping, ns.stats.history.worldPing, Kit.SCALE_STEPS.ping, Kit.PingColor, function(lo, nowVal, hi)
-            return string.format("min %.0f  now %.0f  max %.0f ms", lo, nowVal, hi)
-        end)
+        Kit.UpdateAreaChart(charts.ping, ns.stats.history.worldPing, Kit.SCALE_STEPS.ping, Kit.PingColor, fmtHudPing)
+    end
+    if charts.loss:IsShown() then
+        Kit.UpdateAreaChart(charts.loss, ns.stats.history.lossPct, Kit.SCALE_STEPS.loss, Kit.LossColor, fmtHudLoss, nil, health)
     end
     if charts.frametime:IsShown() then
-        Kit.UpdateAreaChart(charts.frametime, ns.stats.history.frameMs, Kit.SCALE_STEPS.frametime, Kit.FrameTimeColor, function(_, nowVal, hi)
-            return string.format("now %.1f  pk %.1f ms", nowVal, hi)
-        end)
+        Kit.UpdateAreaChart(charts.frametime, ns.stats.history.frameMs, Kit.SCALE_STEPS.frametime, Kit.FrameTimeColor, fmtHudFrame)
     end
     if charts.bandwidth:IsShown() then
-        Kit.UpdateAreaChart(charts.bandwidth, ns.stats.history.bwIn, Kit.SCALE_STEPS.bandwidth, Kit.BwColor, function(_, nowVal, hi)
-            return string.format("in %.1f  pk %.1f KB/s", nowVal, hi)
-        end)
+        Kit.UpdateAreaChart(charts.bandwidth, ns.stats.history.bwIn, Kit.SCALE_STEPS.bandwidth, Kit.BwColor, fmtHudBw)
     end
     if charts.cpu:IsShown() then
-        Kit.UpdateAreaChart(charts.cpu, ns.stats.history.addonCpuMs, Kit.SCALE_STEPS.cpu, Kit.CpuColor, function(_, nowVal, fgHi)
-            return string.format("|cff42e080add|r %.2f (pk %.2f)  |cff6bb8ffapp|r %.1f", nowVal, fgHi, cur.appCpuMs or 0)
-        end, ns.stats.history.appCpuMs)
+        Kit.UpdateAreaChart(charts.cpu, ns.stats.history.addonCpuMs, Kit.SCALE_STEPS.cpu, Kit.CpuColor, fmtHudCpu, ns.stats.history.appCpuMs, cur.appCpuMs)
     end
     if charts.memory:IsShown() then
-        Kit.UpdateAreaChart(charts.memory, ns.stats.history.memMB, Kit.SCALE_STEPS.memory, Kit.MemColor, function(lo, nowVal, hi)
-            return string.format("%.0f-%.0f (%.1f MB)", lo, hi, nowVal)
-        end)
+        Kit.UpdateAreaChart(charts.memory, ns.stats.history.memMB, Kit.SCALE_STEPS.memory, Kit.MemColor, fmtHudMem)
+    end
+
+    if dbg then
+        local memAfter = collectgarbage("count") or memBefore
+        ns.DebugRecord("uiRefresh", ns.DebugNowMs() - t0, math.max(0, memAfter - memBefore))
     end
 
     if GameTooltip:IsOwned(mainFrame) then
@@ -1093,7 +1189,7 @@ local function buildUI()
     pillBar:SetSize(innerW, 18)
     fullBody.pillBar = pillBar
 
-    local pillGap = 4
+    local pillGap = 3
     local pillW = math.floor((innerW - (pillGap * (#GRAPH_ORDER - 1))) / #GRAPH_ORDER)
     for idx, spec in ipairs(GRAPH_ORDER) do
         local key = spec.key
@@ -1103,7 +1199,7 @@ local function buildUI()
             UI.Refresh(ns.stats.current)
         end, "Toggle " .. spec.title .. " graph")
         pill:SetPoint("LEFT", pillBar, "LEFT", (idx - 1) * (pillW + pillGap), 0)
-        Kit.SetFontSize(pill.label, 9, "")
+        Kit.SetFontSize(pill.label, 8.5, "")
         graphPills[key] = pill
 
         charts[key] = Kit.CreateAreaChart(fullBody, innerW, CHART_PLOT_H, spec.title, 60, spec.dual)

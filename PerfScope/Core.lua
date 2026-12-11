@@ -15,8 +15,9 @@ end
 
 -- Default persistent configuration stored in PerfScopeDB.
 ns.DEFAULTS = {
-    schemaVersion = 3,
+    schemaVersion = 4,
     enabled = true,
+    debug = false,
     locked = false,
     visible = true,
     compact = false,
@@ -51,6 +52,7 @@ ns.DEFAULTS = {
     graphs = {
         fps = true,
         ping = true,
+        loss = false,
         frametime = true,
         bandwidth = false,
         cpu = true,
@@ -183,6 +185,12 @@ local function migrateDB(db)
         if db.graphs.bandwidth == nil then db.graphs.bandwidth = false end
         db.schemaVersion = 3
     end
+    if ver < 4 then
+        db.graphs = db.graphs or {}
+        if db.graphs.loss == nil then db.graphs.loss = false end
+        if db.debug == nil then db.debug = false end
+        db.schemaVersion = 4
+    end
 end
 
 function ns.ResetConfig()
@@ -191,8 +199,104 @@ function ns.ResetConfig()
     PerfScopeDB = ns.CopyDefaults(ns.DEFAULTS, {})
     PerfScopeDB.sessions = sessions
     PerfScopeDB.apiAudit = audit
+    PerfScopeDB.debugStats = nil
     ns.db = PerfScopeDB
     ns.FireCallback("CONFIG_RESET")
+end
+
+-- Opt-in high-resolution internal profiler (zero overhead when ns.db.debug is false).
+local getProfileMs = debugprofilestop
+
+function ns.DebugNowMs()
+    if getProfileMs then
+        return getProfileMs()
+    end
+    return GetTime() * 1000
+end
+
+local function ensureDebugStats()
+    if not ns.db then
+        return nil
+    end
+    if type(ns.db.debugStats) ~= "table" then
+        ns.db.debugStats = {
+            startedAt = time(),
+            phases = {},
+            spikes = {},
+            chartBars = { updated = 0, skipped = 0 },
+        }
+    end
+    return ns.db.debugStats
+end
+
+function ns.DebugRecord(phase, dtMs, allocKb)
+    if not (ns.db and ns.db.debug) then
+        return
+    end
+    local ds = ensureDebugStats()
+    if not ds then
+        return
+    end
+    local p = ds.phases[phase]
+    if not p then
+        p = {
+            count = 0,
+            sumMs = 0,
+            maxMs = 0,
+            over1Ms = 0,
+            lastMs = 0,
+            allocKbSum = 0,
+            allocKbMax = 0,
+        }
+        ds.phases[phase] = p
+    end
+    p.count = p.count + 1
+    p.sumMs = p.sumMs + dtMs
+    p.lastMs = dtMs
+    if dtMs > p.maxMs then
+        p.maxMs = dtMs
+    end
+    if dtMs >= 1.0 then
+        p.over1Ms = p.over1Ms + 1
+        if #ds.spikes < 100 then
+            table.insert(ds.spikes, {
+                t = time() - (ds.startedAt or time()),
+                phase = phase,
+                ms = math.floor(dtMs * 1000 + 0.5) / 1000,
+                kb = allocKb and (math.floor(allocKb * 10 + 0.5) / 10) or nil,
+            })
+        end
+    end
+    if allocKb and allocKb > 0 then
+        p.allocKbSum = p.allocKbSum + allocKb
+        if allocKb > p.allocKbMax then
+            p.allocKbMax = allocKb
+        end
+    end
+end
+
+function ns.DebugCountBars(updated, skipped)
+    if not (ns.db and ns.db.debug) then
+        return
+    end
+    local ds = ensureDebugStats()
+    if not ds then
+        return
+    end
+    ds.chartBars.updated = (ds.chartBars.updated or 0) + updated
+    ds.chartBars.skipped = (ds.chartBars.skipped or 0) + skipped
+end
+
+function ns.DebugClear()
+    if not ns.db then
+        return
+    end
+    ns.db.debugStats = {
+        startedAt = time(),
+        phases = {},
+        spikes = {},
+        chartBars = { updated = 0, skipped = 0 },
+    }
 end
 
 ns.RegisterWoWEvent("ADDON_LOADED", function(_, loadedName)

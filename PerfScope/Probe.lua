@@ -9,13 +9,9 @@ local addonName, ns = ...
 --        - Active zero-bandwidth socket stalls (bwIn == 0 & bwOut == 0)
 --        - Severe world latency jumps / spikes relative to rolling baseline
 --        - Sharp world-vs-home latency divergence spikes
---   3. An optional manual `/perfscope probe test` self-whisper diagnostic to
---      verify whether the current server echoes loopback whispers at all.
 
 local Probe = {}
 ns.probe = Probe
-
-local PROBE_PREFIX = "PerfScopePing"
 
 local state = {
     source = "passive", -- native | passive
@@ -27,17 +23,9 @@ local state = {
     spikeTicks = 0,
     divergenceTicks = 0,
     totalAnomalies = 0,
-    -- Optional manual whisper diagnostic results
-    testRunning = false,
-    testSent = 0,
-    testReceived = 0,
-    testLastRttMs = nil,
 }
 
 local window = ns.NewRingBuffer(60)
-local testPending = {}
-local testSeq = 0
-local prefixRegistered = false
 
 local function recomputePassive()
     local n = window.count
@@ -140,103 +128,6 @@ function Probe.Reset()
     state.totalAnomalies = 0
     state.lossPct = 0
     state.health = "Good"
-end
-
--- Optional manual loopback diagnostic (/perfscope probe test)
-local function getSelfTarget()
-    local name, realm = UnitFullName("player")
-    if not name or name == "" then
-        return nil
-    end
-    if realm and realm ~= "" then
-        return name .. "-" .. realm
-    end
-    return name
-end
-
-local function isSenderSelf(sender)
-    if not sender or sender == "" then
-        return false
-    end
-    local playerName = UnitName("player")
-    if not playerName then
-        return false
-    end
-    local shortSender = sender:match("^([^%-]+)") or sender
-    return shortSender == playerName
-end
-
-ns.RegisterWoWEvent("CHAT_MSG_ADDON", function(_, prefix, message, _, sender)
-    if prefix ~= PROBE_PREFIX or not isSenderSelf(sender) then
-        return
-    end
-    local id = tonumber(message)
-    local entry = id and testPending[id]
-    if not entry then
-        return
-    end
-    testPending[id] = nil
-    local rttMs = math.max(0, (GetTime() - entry.sentAt) * 1000)
-    state.testReceived = state.testReceived + 1
-    state.testLastRttMs = rttMs
-end)
-
-function Probe.RunWhisperTest()
-    if state.testRunning then
-        ns.Print("Loopback whisper test already running...")
-        return
-    end
-    if not (C_ChatInfo and C_ChatInfo.SendAddonMessage) then
-        ns.Print("C_ChatInfo.SendAddonMessage is unavailable on this client.")
-        return
-    end
-
-    if not prefixRegistered and C_ChatInfo.RegisterAddonMessagePrefix then
-        prefixRegistered = C_ChatInfo.RegisterAddonMessagePrefix(PROBE_PREFIX) and true or false
-    end
-
-    local target = getSelfTarget()
-    if not target then
-        ns.Print("Unable to resolve player name for whisper test.")
-        return
-    end
-
-    state.testRunning = true
-    state.testSent = 0
-    state.testReceived = 0
-    state.testLastRttMs = nil
-    testPending = {}
-
-    ns.Print("Sending 3 self-whisper loopback test messages to " .. target .. "...")
-
-    for i = 1, 3 do
-        C_Timer.After((i - 1) * 0.8, function()
-            testSeq = testSeq + 1
-            local id = testSeq
-            local okCall, res = pcall(C_ChatInfo.SendAddonMessage, PROBE_PREFIX, tostring(id), "WHISPER", target)
-            local okSend = okCall and (res == true or (Enum and Enum.SendAddonMessageResult and res == Enum.SendAddonMessageResult.Success))
-            if okSend then
-                state.testSent = state.testSent + 1
-                testPending[id] = { sentAt = GetTime() }
-            end
-        end)
-    end
-
-    C_Timer.After(4.5, function()
-        state.testRunning = false
-        testPending = {}
-        if state.testReceived > 0 then
-            ns.Print(string.format(
-                "Loopback whisper supported: %d/%d echoed (last RTT %.0f ms).",
-                state.testReceived, state.testSent, state.testLastRttMs or 0
-            ))
-        else
-            ns.Print(string.format(
-                "Loopback whisper not echoed by server (%d/%d received). Using passive network health estimator.",
-                state.testReceived, state.testSent
-            ))
-        end
-    end)
 end
 
 ns.RegisterCallback("CONFIG_RESET", function()
